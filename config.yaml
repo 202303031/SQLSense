@@ -1,0 +1,26 @@
+# SQLSense configuration
+# All model and agent settings live here. No model-related values are hardcoded in Python.
+
+model:
+  # Primary model. Selectable: gemini/gemini-2.0-flash, groq/qwen-2.5-coder-32b, ollama/qwen2.5-coder:7b
+  name: "gemini/gemini-2.0-flash"
+  temperature: 0.0
+  max_tokens: 4096
+
+agent:
+  # Number of tables returned by the understand node (pgvector similarity search)
+  top_k_tables: 5
+  # Maximum repair attempts before the agent gives up
+  max_repair_attempts: 3
+  # Maximum rows returned in a query result
+  row_limit: 1000
+  # Postgres statement_timeout for agent-issued queries
+  query_timeout_seconds: 10
+
+embedding:
+  # Local model, no API key needed
+  model: "all-MiniLM-L6-v2"
+
+ingest:
+  max_file_size_mb: 50
+  max_columns: 200
