@@ -1,0 +1,54 @@
+[
+  {
+    "id": "practice_1",
+    "title": "Employees & Departments",
+    "prompt": "Find the names of all employees in the 'Engineering' department who earn more than 80000.",
+    "gold_sql": "SELECT e.name FROM employees e JOIN departments d ON e.department_id = d.id WHERE d.name = 'Engineering' AND e.salary > 80000",
+    "schema": {
+      "tables": [
+        {
+          "name": "employees",
+          "columns": [
+            {"name": "id", "type": "int"},
+            {"name": "name", "type": "text"},
+            {"name": "salary", "type": "int"},
+            {"name": "department_id", "type": "int"}
+          ]
+        },
+        {
+          "name": "departments",
+          "columns": [
+            {"name": "id", "type": "int"},
+            {"name": "name", "type": "text"}
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "practice_2",
+    "title": "Orders & Customers",
+    "prompt": "Find the total amount spent by each customer. Return customer name and total amount.",
+    "gold_sql": "SELECT c.name, SUM(o.amount) FROM customers c JOIN orders o ON c.id = o.customer_id GROUP BY c.id, c.name",
+    "schema": {
+      "tables": [
+        {
+          "name": "customers",
+          "columns": [
+            {"name": "id", "type": "int"},
+            {"name": "name", "type": "text"}
+          ]
+        },
+        {
+          "name": "orders",
+          "columns": [
+            {"name": "id", "type": "int"},
+            {"name": "customer_id", "type": "int"},
+            {"name": "amount", "type": "int"},
+            {"name": "created_at", "type": "date"}
+          ]
+        }
+      ]
+    }
+  }
+]

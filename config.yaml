@@ -1,11 +1,14 @@
 # SQLSense configuration
 # All model and agent settings live here. No model-related values are hardcoded in Python.
 
-model:
-  # Primary model. Selectable: gemini/gemini-2.0-flash, groq/qwen-2.5-coder-32b, ollama/qwen2.5-coder:7b
-  name: "gemini/gemini-2.0-flash"
-  temperature: 0.0
-  max_tokens: 4096
+llm:
+  model_chain:
+    - gemini/gemini-3.1-flash-lite
+    - groq/qwen/qwen3.6-27b
+    - ollama/qwen2.5-coder:7b
+  max_retries: 4
+  base_backoff_s: 1.0
+  request_timeout_s: 60
 
 agent:
   # Number of tables returned by the understand node (pgvector similarity search)

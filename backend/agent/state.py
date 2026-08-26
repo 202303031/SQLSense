@@ -1,42 +1,38 @@
-"""Agent state definition for SQLSense."""
-
-from __future__ import annotations
-
-from typing import Any, TypedDict
-
+from typing import TypedDict, Annotated, List, Optional, Any, Dict
+import operator
 
 class AgentState(TypedDict):
-    # inputs
+    # input
     question: str
-    user_id: str
     datasource_id: str
-    schema_name: str
+    schema_name: str          # u_{user_id}, set by the caller, never by the model
 
     # understand
-    relevant_tables: list[str]
+    relevant_tables: List[str]
     ddl_context: str
 
     # generate / validate
-    sql: str | None
-    validated_sql: str | None
-    validation_error: str | None
+    sql: Optional[str]
+    validated_sql: Optional[str]
+    validation_error: Optional[str]
 
     # execute
-    columns: list[str]
-    rows: list[list[Any]]
+    columns: List[str]
+    rows: List[List[Any]]
     row_count: int
-    db_error: str | None
+    db_error: Optional[str]
 
     # repair
     repair_attempts: int
-    repair_log: list[dict]
+    repair_log: List[Dict[str, Any]]    # {attempt, stage, error, previous_sql, new_sql}
 
     # output
-    explanation: str | None
-    failure_stage: str | None
+    explanation: Optional[str]
+    failure_stage: Optional[str]
 
     # telemetry
-    timings_ms: dict[str, int]
-    tokens: dict[str, int]
+    model_used: Optional[str]
+    timings_ms: Dict[str, int]
+    tokens: Dict[str, int]
     cost_usd: float
     trace_id: str

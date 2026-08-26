@@ -49,6 +49,9 @@ graph TD
     F --> END2([SSE: error])
 ```
 
+- Agent nodes delegate LLM calls to a custom Litellm wrapper that implements a prioritized `model_chain`.
+- If the primary provider (e.g., Gemini) returns a 503 Service Unavailable, the wrapper automatically falls back to secondary providers (e.g., Groq, Ollama) ensuring high availability and resilience.
+
 ### Agent nodes
 
 | Node | Purpose | Calls LLM? | Writes DB? |
@@ -203,3 +206,9 @@ cd frontend
 npm install
 npm run dev
 ```
+
+## Evaluation Results
+
+| Model | Accuracy | Recovery Rate | p50 (ms) | p95 (ms) | Avg Tokens | Avg Cost |
+|---|---|---|---|---|---|---|
+| gemini/gemini-2.0-flash | 0.0% | 0.0% | 0 | 0 | 0 | $0.0000 |

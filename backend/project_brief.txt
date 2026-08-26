@@ -1,0 +1,104 @@
+<USER_REQUEST>
+continue from where you stop # SQLSense — Antigravity Build Prompt
+
+Paste this whole file into Antigravity as the project brief. Build strictly in the phase
+order given. Do not start a phase until the previous phase's acceptance checks pass.
+
+---
+
+## 0. What we are building
+
+A multi-user web app where a person asks a question in plain English against their own
+database and an agent writes, validates, runs, and (if needed) repairs the SQL, then
+returns the rows plus the SQL it used.
+
+Two ways to get data in:
+
+1. **Upload CSVs.** Each upload becomes a table in that user's private Postgres schema.
+2. **Practice mode.** Pre-seeded practice schemas (the classic SQL-interview shapes:
+   employees/departments, orders/customers, logs, scores) with self-authored questions
+   stored in `backend/practice/problems.json`. There is also a "paste your own question
+   and schema" box for working through problems from an external practice sheet.
+
+Hard requirement: **strict per-user data isolation.** User A must never be able to read,
+list, or query User B's tables. This is enforced at the Postgres schema level, not just
+in application code.
+
+Hard requirement: **the query panel never reloads the page.** A user runs a query, reads
+the result, edits the question, runs again — all in the same session view, with prior
+results still scrollable above.
+
+---
+
+## 1. Stack
+
+**Frontend:** React 18 + TypeScript + Vite, TanStack Query, React Router, Zustand for
+auth/session state, Tailwind. No form libraries beyond what's needed.
+
+**Backend:** Python 3.11, FastAPI, SQLAlchemy 2 + psycopg3, Alembic, Pydantic v2.
+
+**Agent:** LangGraph for the loop, litellm as the model wrapper (provider is a config
+value, never hardcoded), sqlglot for SQL parsing and validation.
+
+**Storage:** Postgres 16 in Docker. pgvector extension for schema embeddings.
+sentence-transformers `all-MiniLM-L6-v2` for embeddings — local, no API key.
+
+**Observability:** Langfuse (self-hosted via docker-compose).
+
+**Models:** default `gemini/gemini-2.0-flash` v
+<truncated 17293 bytes>
+ run against Gemini Flash, Groq Qwen-Coder, and
+  local Ollama.
+- Writes `evals/results/{model}-{date}.json` and appends a row to a Markdown table in
+  the README.
+
+That comparison table is the headline artifact of this project. Do not skip it.
+
+---
+
+## 7. Repo conventions
+
+```
+sqlsense/
+  frontend/
+  backend/
+    agent/          nodes.py graph.py prompts.py
+    api/            routes, deps, schemas
+    db/             models, migrations, isolation.py
+    ingest/         csv_loader.py describe.py
+    practice/       problems.json checker.py
+  evals/
+  tools/graphify.py
+  docs/             api-contract.md architecture.md graph.json graph.mmd
+  .antigravity/workflows/
+  docker-compose.yml
+  config.yaml
+  .env.example
+```
+
+- `.env.example` committed, `.env` never. Keys needed: `GOOGLE_API_KEY`, optional
+  `GROQ_API_KEY`, optional `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY`, plus
+  `JWT_SECRET` and `DATABASE_URL`.
+- `config.yaml` holds model name, temperature, top-k tables, max repair attempts, row
+  limit, timeout. Nothing model-related is hardcoded in Python.
+- Conventional commits. Every commit that changes more than one file includes the
+  `graphify --changed` output in the commit body.
+- Never commit a number to the README that isn't reproducible by running a script in
+  `evals/`.
+- `README.md` and `docs/architecture.md` are updated in the same commit as the code they
+  describe. Stale docs are treated as broken builds, because the agent reads them before
+  every edit.
+
+---
+
+## 8. Start here
+
+Confirm the plan, then build Phase 0 only and show me `--impact` output on a sample file
+before writing any application code.
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-08-20T13:55:59+05:30.
+</ADDITIONAL_METADATA>
+<USER_SETTINGS_CHANGE>
+The user changed setting `Model Selection` from None to Gemini 3.1 Pro (High). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.
+</USER_SETTINGS_CHANGE>

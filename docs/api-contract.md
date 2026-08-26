@@ -5,8 +5,6 @@
 > contract. Neither side may change the contract unilaterally — if a change is needed,
 > update this file first, then both sides.
 
-_To be fully defined in Phase 1._
-
 ## Endpoint summary
 
 | Method | Path | Request | Response |
@@ -22,7 +20,7 @@ _To be fully defined in Phase 1._
 | POST | `/api/query` | `{datasource_id, question}` | SSE stream |
 | GET | `/api/query/history` | `?datasource_id=` | `QueryRun[]` |
 | GET | `/api/practice/problems` | — | `Problem[]` |
-| GET | `/api/practice/problems/{id}` | — | `Problem` |
+| GET | `/api/practice/problems/{id}` | — | `Problem (+ datasource_id)` |
 | POST | `/api/practice/problems/{id}/attempt` | `{sql}` | `{passed, expected_shape, diff}` |
 
 ## SSE stream steps
@@ -42,4 +40,4 @@ _To be fully defined in Phase 1._
 
 ## Type definitions
 
-_Full TypeScript types to be defined in `frontend/src/api/types.ts` in Phase 1._
+Full TypeScript types are defined in `frontend/src/api/types.ts`.

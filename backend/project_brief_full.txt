@@ -1,0 +1,486 @@
+<USER_REQUEST>
+continue from where you stop # SQLSense — Antigravity Build Prompt
+
+Paste this whole file into Antigravity as the project brief. Build strictly in the phase
+order given. Do not start a phase until the previous phase's acceptance checks pass.
+
+---
+
+## 0. What we are building
+
+A multi-user web app where a person asks a question in plain English against their own
+database and an agent writes, validates, runs, and (if needed) repairs the SQL, then
+returns the rows plus the SQL it used.
+
+Two ways to get data in:
+
+1. **Upload CSVs.** Each upload becomes a table in that user's private Postgres schema.
+2. **Practice mode.** Pre-seeded practice schemas (the classic SQL-interview shapes:
+   employees/departments, orders/customers, logs, scores) with self-authored questions
+   stored in `backend/practice/problems.json`. There is also a "paste your own question
+   and schema" box for working through problems from an external practice sheet.
+
+Hard requirement: **strict per-user data isolation.** User A must never be able to read,
+list, or query User B's tables. This is enforced at the Postgres schema level, not just
+in application code.
+
+Hard requirement: **the query panel never reloads the page.** A user runs a query, reads
+the result, edits the question, runs again — all in the same session view, with prior
+results still scrollable above.
+
+---
+
+## 1. Stack
+
+**Frontend:** React 18 + TypeScript + Vite, TanStack Query, React Router, Zustand for
+auth/session state, Tailwind. No form libraries beyond what's needed.
+
+**Backend:** Python 3.11, FastAPI, SQLAlchemy 2 + psycopg3, Alembic, Pydantic v2.
+
+**Agent:** LangGraph for the loop, litellm as the model wrapper (provider is a config
+value, never hardcoded), sqlglot for SQL parsing and validation.
+
+**Storage:** Postgres 16 in Docker. pgvector extension for schema embeddings.
+sentence-transformers `all-MiniLM-L6-v2` for embeddings — local, no API key.
+
+**Observability:** Langfuse (self-hosted via docker-compose).
+
+**Models:** default `gemini/gemini-2.0-flash` via Google AI Studio free tier, fallback
+`groq/qwen-2.5-coder-32b`, optional local `ollama/qwen2.5-coder:7b`. All three must be
+selectable from `config.yaml` with zero code changes.
+
+---
+
+## 2. Phase 0 — Graphify (build this FIRST, before any app code)
+
+Before any file in this project is edited, the agent must know what depends on it.
+Build a small tool that makes that visible.
+
+Create `tools/graphify.py`:
+
+- Walks `backend/` and parses every `.py` file with the `ast` module to extract
+  intra-project imports. Walks `frontend/src/` and parses `.ts`/`.tsx` import statements
+  (regex over `from '...'` / `import('...')` is fine; resolve relative paths and the
+  `@/` alias).
+- Builds a directed graph: node = file path, edge = "A imports B".
+- Writes `docs/graph.json` and `docs/graph.mmd` (Mermaid `graph LR`).
+
+Three CLI modes:
+
+```
+python tools/graphify.py --build
+    Regenerate docs/graph.json and docs/graph.mmd.
+
+python tools/graphify.py --impact <path>
+    Print, for that file:
+      DEPENDS ON   -> files this file imports (direct)
+      DEPENDED BY  -> files that import this file (direct)
+      BLAST RADIUS -> full transitive set of dependents
+      TESTS        -> any test file whose path or imports touch the blast radius
+
+python tools/graphify.py --changed
+    Run `git diff --name-only HEAD` plus untracked files, then print the union of the
+    blast radius of every changed file. This is the "what did I just affect" view.
+```
+
+Output is plain text tables, exit code 0 always. Keep it under ~250 lines and dependency
+free (stdlib + `subprocess` for git only).
+
+Then create `.antigravity/workflows/edit-file.md` with this workflow, and follow it for
+every single file modification for the rest of the project:
+
+```
+GROUND FIRST — never edit from memory of this project.
+
+1. Read README.md in full. Read docs/api-contract.md. Read docs/architecture.md.
+2. Read the target file in full, plus every file listed under DEPENDED BY (step 4).
+3. State back, in 3-5 lines: what this file does, what contract it must honour, and
+   what the change is. If any of that is not written down in the docs or visible in
+   the code, STOP and ask. Do not infer it, do not assume a previous decision.
+4. Run: python tools/graphify.py --impact <target file>
+5. Print the DEPENDED BY and BLAST RADIUS lists to the user before editing.
+6. If BLAST RADIUS contains more than 5 files, stop and ask for confirmation
+   before proceeding.
+7. Make the edit.
+8. Run: python tools/graphify.py --changed
+9. Report which files are now dirty and which of their dependents were NOT updated.
+10. Run: python tools/graphify.py --build to refresh the committed graph.
+11. If the change altered an API shape, an agent node, a config key, an env var, or
+    a data model: update README.md and docs/architecture.md in the SAME edit. A code
+    change that makes the README wrong is an incomplete change.
+```
+
+### The grounding rule
+
+The single largest source of wrong edits in a long session is the agent acting on a
+half-remembered version of the project instead of the current one. So:
+
+- `README.md` and `docs/architecture.md` are the source of truth. They are read before
+  every change, not skimmed and not summarized from memory.
+- If the code and the docs disagree, that is a bug — report it and ask which is correct.
+  Never silently pick one.
+- Never invent a function, endpoint, config key, table, or env var that is not already
+  in the docs or the code. If something seems to be missing, say so and ask.
+- Quote the exact line you are relying on when you justify a change.
+
+`README.md` must therefore actually carry the load: architecture overview, the agent
+graph diagram, the full API surface, the config keys, the env vars, the isolation model,
+and the current eval numbers. Keep it accurate as you build — it is working context, not
+a brochure.
+
+Also create `.antigravity/workflows/new-feature.md`: build → test → graphify --changed →
+update `docs/graph.mmd` → summarize.
+
+**Acceptance:** `--impact` on any file returns correct dependents. `--changed` on a dirty
+tree lists the right blast radius. `docs/graph.mmd` renders in a Mermaid viewer.
+
+---
+
+## 3. Phase 1 — The API contract (write this before the frontend)
+
+Create `docs/api-contract.md` and `frontend/src/api/types.ts` containing the full
+TypeScript types for every endpoint below. The frontend is built against this contract
+with a mock server; the backend later implements exactly this contract. Neither side
+may change the contract unilaterally — if a change is needed, update `docs/api-contract.md`
+first, then both sides.
+
+```
+POST   /api/auth/register   {email, password}          -> {access_token, user}
+POST   /api/auth/login      {email, password}          -> {access_token, user}
+GET    /api/auth/me                                    -> {user}
+
+GET    /api/datasources                                -> Datasource[]
+POST   /api/datasources/upload   multipart(file, name) -> Datasource
+DELETE /api/datasources/{id}                           -> 204
+GET    /api/datasources/{id}/schema                    -> {tables: TableSchema[]}
+GET    /api/datasources/{id}/preview?table=&limit=     -> {columns, rows}
+
+POST   /api/query               {datasource_id, question}  -> SSE stream (see below)
+GET    /api/query/history?datasource_id=                   -> QueryRun[]
+
+GET    /api/practice/problems                          -> Problem[]
+GET    /api/practice/problems/{id}                     -> Problem (+ datasource_id)
+POST   /api/practice/problems/{id}/attempt {sql}       -> {passed, expected_shape, diff}
+```
+
+`POST /api/query` streams Server-Sent Events. Every event is
+`{step, status, payload, ts}` where `step` is one of:
+
+```
+understand  -> {relevant_tables: string[]}
+generate    -> {sql: string}
+validate    -> {ok: boolean, reason?: string}
+execute     -> {row_count: number, duration_ms: number}
+repair      -> {attempt: number, db_error: string, new_sql: string}
+answer      -> {columns, rows, sql, explanation, total_ms, tokens, cost_usd}
+error       -> {message, stage}
+```
+
+The frontend renders each step as it arrives. This is what makes the app feel like an
+agent rather than a text box.
+
+---
+
+## 4. Phase 2 — Frontend (mock backend only)
+
+Build `frontend/` completely against a mock. Create `frontend/src/api/mock.ts` that
+implements every endpoint above with realistic fake data and artificial delays, and for
+`/api/query` emits the SSE step sequence on a timer including one `repair` step. A single
+env flag `VITE_USE_MOCK` switches between mock and real client. Do not touch the backend
+during this phase.
+
+### Design direction
+
+Not a dashboard. The visual model is a **lab notebook**: a vertical run of query cells,
+each one a self-contained record of question → reasoning → SQL → result, that you scroll
+back through. Fixed left rail for data sources, everything else is the notebook.
+
+- Palette: deep slate ground `#12161C`, panel `#1A2029`, hairline `#2A3341`, primary text
+  `#E4E8EE`, muted `#7D8899`, one accent — a cold cyan `#4FD1C5` used *only* for the
+  active/running state and nothing else. Errors `#E0685A`.
+- Type: `IBM Plex Mono` for all SQL, schema names, column headers, and step labels;
+  `Inter` for questions, prose, and UI chrome. The mono/sans split is the whole identity —
+  machine-generated content is mono, human content is sans, consistently, everywhere.
+- The signature element: the **step ledger**. As the SSE events arrive, each step appends
+  as a thin monospace row inside the query cell with a left gutter rule that draws itself
+  downward as steps complete. A `repair` step renders in amber and indents one level,
+  so a self-corrected query visibly looks different from a clean one. Do not use spinners
+  anywhere; the drawing gutter rule *is* the loading state.
+- Motion: steps fade+slide in over 120ms. Nothing else animates. Respect
+  `prefers-reduced-motion`.
+
+### Screens
+
+**`/login`** — email + password, register/login toggle. On success store JWT in memory
+(Zustand) and refresh token in httpOnly cookie. Never localStorage for the access token.
+
+**`/`** — the workspace. Three regions:
+
+- *Left rail (fixed, 260px):* the user's datasources. Each shows name, table count, row
+  count. A `+` opens the upload dialog. Below, a "Practice" section listing the seeded
+  problem sets. Selecting a datasource swaps the workspace context **without a route
+  change or reload**.
+- *Center (the notebook):* a scrollable column of query cells, oldest at top. At the
+  bottom, the question composer — a textarea with ⌘/Ctrl+Enter to run. On submit, a new
+  cell appends immediately in `running` state, the composer clears and keeps focus, and
+  the SSE stream fills the cell's step ledger. Prior cells stay fully intact and
+  interactive. Each completed cell has: the question, the step ledger (collapsible), the
+  final SQL in a mono block with a copy button, the result table (virtualized, sticky
+  header, first 100 rows with a row count above), a one-line explanation, and a
+  "Rerun / Edit as new question" action that pre-fills the composer.
+- *Right drawer (toggleable):* the schema explorer for the active datasource. Tables →
+  columns with types. Clicking a table name inserts it into the composer.
+
+**Upload dialog** — drag-drop CSV, shows detected columns and inferred types with a
+chance to correct any of them, a table-name field, then Upload with a progress bar. On
+success the rail updates and the new datasource becomes active. No reload.
+
+**Practice mode** — selecting a problem shows the prompt and its schema in the right
+drawer, and the notebook works as normal. A "Check my SQL" panel lets the user submit
+their own SQL and compares the result set against the expected shape. Practice problems
+live in the repo as data; there is also a "Paste a question" box for working through
+problems from any external sheet the user is practicing from.
+
+### Frontend acceptance
+
+- Running five queries in a row produces five stacked cells, zero page reloads, zero lost
+  scroll position, composer never loses focus.
+- Switching datasources mid-session does not clear the notebook (each datasource keeps
+  its own notebook in state).
+- SSE stream can be interrupted (Stop button) and the cell shows a cancelled state.
+- Keyboard: ⌘Enter runs, Esc closes drawer/dialog, tab order sane, focus rings visible.
+- Works down to 768px (rail collapses to an icon strip).
+- Lighthouse a11y ≥ 95.
+
+---
+
+## 5. Phase 3 — Backend
+
+### Data isolation model
+
+- One Postgres role `app_owner` for migrations, one role `app_runtime` for app queries.
+- On registration, create Postgres schema `u_{user_id}` and record it on the user row.
+- All CSV uploads create tables inside that schema only.
+- **Every agent-issued query runs through a per-request session that first executes:**
+  `SET LOCAL role = 'app_readonly'; SET LOCAL search_path = 'u_{user_id}';` and
+  `SET LOCAL statement_timeout = '10s';`
+- `app_readonly` has `USAGE` on that one schema and `SELECT` only. No cross-schema grants
+  exist, so isolation holds even if application code has a bug.
+- Write a test that authenticates as User A and attempts, by every route available
+  (question text, raw SQL in practice mode, table name injection), to read User B's data.
+  All attempts must fail. This test is a deliverable, not optional.
+
+### Agent graph (LangGraph)
+
+The graph is defined in `backend/agent/graph.py` and must match this exactly. Copy this
+diagram into `README.md` and `docs/architecture.md` and keep it in sync.
+
+```mermaid
+graph TD
+    START([question]) --> U[understand]
+    U --> G[generate]
+    G --> V[validate]
+    V -->|ok| E[execute]
+    V -->|invalid| R{repair?}
+    E -->|success| A[answer]
+    E -->|db error| R
+    R -->|attempts < 3| G
+    R -->|attempts exhausted| F[fail]
+    A --> END([SSE: answer])
+    F --> END2([SSE: error])
+```
+
+State object — `backend/agent/state.py`:
+
+```python
+class AgentState(TypedDict):
+    # inputs
+    question: str
+    user_id: str
+    datasource_id: str
+    schema_name: str          # u_{user_id}, set by the caller, never by the model
+
+    # understand
+    relevant_tables: list[str]
+    ddl_context: str
+
+    # generate / validate
+    sql: str | None
+    validated_sql: str | None
+    validation_error: str | None
+
+    # execute
+    columns: list[str]
+    rows: list[list[Any]]
+    row_count: int
+    db_error: str | None
+
+    # repair
+    repair_attempts: int
+    repair_log: list[dict]    # {attempt, stage, error, previous_sql, new_sql}
+
+    # output
+    explanation: str | None
+    failure_stage: str | None
+
+    # telemetry
+    timings_ms: dict[str, int]
+    tokens: dict[str, int]
+    cost_usd: float
+    trace_id: str
+```
+
+Wiring — `backend/agent/graph.py`:
+
+```python
+def route_after_validate(s: AgentState) -> str:
+    return "execute" if s["validation_error"] is None else "repair"
+
+def route_after_execute(s: AgentState) -> str:
+    return "answer" if s["db_error"] is None else "repair"
+
+def route_after_repair(s: AgentState) -> str:
+    return "generate" if s["repair_attempts"] < MAX_REPAIR_ATTEMPTS else "fail"
+
+g = StateGraph(AgentState)
+g.add_node("understand", understand)
+g.add_node("generate",   generate)
+g.add_node("validate",   validate)
+g.add_node("execute",    execute)
+g.add_node("repair",     repair)
+g.add_node("answer",     answer)
+g.add_node("fail",       fail)
+
+g.set_entry_point("understand")
+g.add_edge("understand", "generate")
+g.add_edge("generate", "validate")
+g.add_conditional_edges("validate", route_after_validate,
+                        {"execute": "execute", "repair": "repair"})
+g.add_conditional_edges("execute", route_after_execute,
+                        {"answer": "answer", "repair": "repair"})
+g.add_conditional_edges("repair", route_after_repair,
+                        {"generate": "generate", "fail": "fail"})
+g.add_edge("answer", END)
+g.add_edge("fail", END)
+
+app = g.compile(checkpointer=MemorySaver())
+```
+
+Rules for the nodes:
+
+- Every node is a pure `(AgentState) -> dict` partial-state update. No node writes to the
+  database except `execute`. No node calls an LLM except `generate`, `repair`, and the
+  explanation half of `answer`.
+- `schema_name` is set once by the API layer from the JWT. No node may read or write it.
+  Nothing the model outputs can influence which schema is queried.
+- Stream via `app.astream_events(..., version="v2")`; map each node completion to its SSE
+  event from the contract. `repair` emits with the amber/indented styling the frontend
+  expects.
+- The compiled graph is exported for tests, and `evals/run_eval.py` invokes it directly
+  rather than going through HTTP.
+- Write `tests/agent/test_graph_routes.py` asserting each conditional route with a hand
+  built state — the routing logic is the part that breaks silently.
+
+- **understand** — embed the question, similarity-search table/column descriptions in
+  pgvector, return top-k tables. Only those table DDLs go into the generation prompt.
+  This is what lets the system work on a wide schema instead of stuffing everything in.
+- **generate** — prompt with the retrieved DDL, 3 few-shot examples, and the dialect.
+  Return SQL only.
+- **validate** — parse with sqlglot. Reject if: not a single statement; not a
+  SELECT/WITH; contains any DDL/DML node; references a table outside the retrieved set;
+  has no LIMIT (inject `LIMIT 1000`). Then `EXPLAIN` it as a dry run. Any failure routes
+  to `repair`, not to the user.
+- **execute** — run under the read-only session described above.
+- **repair** — on validation or execution failure, feed the exact error text plus the
+  failed SQL back to the model. Max 3 attempts, then return a clear error naming the
+  stage. Log every repair.
+- **answer** — rows + SQL + a one-sentence explanation + timing/token/cost.
+
+Every node emits its SSE event as it completes. Every run is traced to Langfuse and
+persisted to a `query_runs` table.
+
+### CSV ingestion
+
+Stream-parse with pandas chunks, infer types conservatively (int → bigint, float →
+double, date-like → timestamptz only on a confident parse, else text), sanitize column
+names to snake_case, create the table in the user's schema, `COPY` the data in. Cap file
+size at 50MB and 200 columns. After load, generate a natural-language description of each
+table and column with the LLM and embed those into pgvector — this is what `understand`
+searches over.
+
+### Backend acceptance
+
+- Contract tests: every endpoint matches `docs/api-contract.md` exactly.
+- The isolation test suite passes.
+- A test asserting `DROP TABLE`, `DELETE`, `INSERT`, `UPDATE`, and `; --` injection
+  attempts are all rejected at `validate` and never reach the database.
+
+---
+
+## 6. Phase 4 — Wire, then measure
+
+Flip `VITE_USE_MOCK=false`. Fix only contract mismatches; do not redesign either side.
+
+Then build `evals/run_eval.py`:
+
+- Loads a fixed question set with gold result sets (start with 100 questions across the
+  seeded practice schemas).
+- Runs each through the agent, compares result sets order-insensitively.
+- Reports: **execution accuracy**, **repair recovery rate** (share of initially-failing
+  queries that succeeded after repair), **p50/p95 latency**, **avg tokens**,
+  **avg cost per query**.
+- Takes `--model` so the same set can be run against Gemini Flash, Groq Qwen-Coder, and
+  local Ollama.
+- Writes `evals/results/{model}-{date}.json` and appends a row to a Markdown table in
+  the README.
+
+That comparison table is the headline artifact of this project. Do not skip it.
+
+---
+
+## 7. Repo conventions
+
+```
+sqlsense/
+  frontend/
+  backend/
+    agent/          nodes.py graph.py prompts.py
+    api/            routes, deps, schemas
+    db/             models, migrations, isolation.py
+    ingest/         csv_loader.py describe.py
+    practice/       problems.json checker.py
+  evals/
+  tools/graphify.py
+  docs/             api-contract.md architecture.md graph.json graph.mmd
+  .antigravity/workflows/
+  docker-compose.yml
+  config.yaml
+  .env.example
+```
+
+- `.env.example` committed, `.env` never. Keys needed: `GOOGLE_API_KEY`, optional
+  `GROQ_API_KEY`, optional `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY`, plus
+  `JWT_SECRET` and `DATABASE_URL`.
+- `config.yaml` holds model name, temperature, top-k tables, max repair attempts, row
+  limit, timeout. Nothing model-related is hardcoded in Python.
+- Conventional commits. Every commit that changes more than one file includes the
+  `graphify --changed` output in the commit body.
+- Never commit a number to the README that isn't reproducible by running a script in
+  `evals/`.
+- `README.md` and `docs/architecture.md` are updated in the same commit as the code they
+  describe. Stale docs are treated as broken builds, because the agent reads them before
+  every edit.
+
+---
+
+## 8. Start here
+
+Confirm the plan, then build Phase 0 only and show me `--impact` output on a sample file
+before writing any application code.
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-08-20T13:55:59+05:30.
+</ADDITIONAL_METADATA>
+<USER_SETTINGS_CHANGE>
+The user changed setting `Model Selection` from None to Gemini 3.1 Pro (High). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.
+</USER_SETTINGS_CHANGE>

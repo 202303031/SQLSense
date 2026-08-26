@@ -43,6 +43,13 @@ graph TD
     R -->|attempts exhausted| F[fail]
     A --> END([SSE: answer])
     F --> END2([SSE: error])
+    
+    %% LLM Fallback Architecture
+    Nodes["Agent Nodes (generate, repair, answer)"] -.-> LLMWrap["LiteLLM Wrapper"]
+    LLMWrap -.-> Chain{"Model Chain"}
+    Chain -.-> P1["Primary (e.g., Gemini)"]
+    Chain -.-> P2["Fallback (e.g., Groq)"]
+    Chain -.-> P3["Local (e.g., Ollama)"]
 ```
 
 ### Node rules

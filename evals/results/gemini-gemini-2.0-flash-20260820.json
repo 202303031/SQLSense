@@ -1,0 +1,11 @@
+{
+  "model": "gemini/gemini-2.0-flash",
+  "date": "2026-08-20T13:22:57.180202",
+  "total": 0,
+  "accuracy": 0,
+  "recovery_rate": 0,
+  "p50_ms": 0,
+  "p95_ms": 0,
+  "avg_tokens": 0,
+  "avg_cost": 0
+}
