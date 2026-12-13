@@ -1,7 +1,10 @@
 import uuid
 from typing import List
 
+from typing import Optional
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,10 +13,11 @@ from ..db.database import engine, get_db
 from ..db.isolation import SNAPSHOT_SCHEMA, adopt_table, get_isolated_session
 from ..db.models import Datasource, TableEmbedding, TableVersion, User
 from ..audit import log as audit
-from ..safety import versions
+from ..safety import executor, replace, versions
 from ..ingest.csv_loader import IngestError, assert_identifier, ingest_csv, unique_table_name
 from ..ingest.describe import describe_table
 from .deps import get_current_user
+from .sql import cr_out, session_ctx
 from .schemas import ColumnInfo, Datasource as DatasourceSchema, PreviewResponse, SchemaResponse, TableInfo
 
 router = APIRouter(prefix="/api/datasources", tags=["datasources"])
@@ -41,6 +45,14 @@ async def list_datasources(current_user: User = Depends(get_current_user), db: A
     return result.scalars().all()
 
 
+def _check_csv(file: UploadFile) -> None:
+    max_bytes = int(cfg("ingest", "max_file_size_mb", default=50)) * 1024 * 1024
+    if file.size is not None and file.size > max_bytes:
+        raise HTTPException(status_code=413, detail=f"File larger than {max_bytes // (1024 * 1024)} MB")
+    if not (file.filename or "").lower().endswith(".csv"):
+        raise HTTPException(status_code=415, detail="Only .csv uploads are supported")
+
+
 @router.post("/upload", response_model=DatasourceSchema)
 async def upload_datasource(
     file: UploadFile = File(...),
@@ -48,11 +60,7 @@ async def upload_datasource(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    max_bytes = int(cfg("ingest", "max_file_size_mb", default=50)) * 1024 * 1024
-    if file.size is not None and file.size > max_bytes:
-        raise HTTPException(status_code=413, detail=f"File larger than {max_bytes // (1024 * 1024)} MB")
-    if not (file.filename or "").lower().endswith(".csv"):
-        raise HTTPException(status_code=415, detail="Only .csv uploads are supported")
+    _check_csv(file)
 
     schema_name = current_user.schema_name
     table = await unique_table_name(engine, schema_name, name or file.filename or "upload")
@@ -76,6 +84,38 @@ async def upload_datasource(
     await db.commit()
     await db.refresh(ds)
     return ds
+
+
+@router.post("/{datasource_id}/reupload")
+async def reupload(
+    datasource_id: str,
+    file: UploadFile = File(...),
+    table: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    ctx: dict = Depends(session_ctx),
+):
+    """Stage a new version of a table's data and report what would change. Nothing changes
+    until the returned change request is confirmed via /api/sql/changes/{id}/confirm."""
+    _check_csv(file)
+    ds = await _owned_datasource(db, datasource_id, current_user)
+    tables = await _tables_of(db, ds.id)
+    if table is None:
+        if len(tables) != 1:
+            raise HTTPException(status_code=400, detail=f"This datasource has {len(tables)} tables: name one in 'table'")
+        table = tables[0]
+    elif table not in tables:
+        raise HTTPException(status_code=404, detail="Table not found")
+    try:
+        cr, report = await replace.preview_replace(current_user, ds.id, table, file.file, file.filename or "upload.csv", ctx)
+    except IngestError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except executor.SafetyError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    out = cr_out(cr)
+    out["preview"].pop("report", None)  # returned once, below
+    return {"change_request": out, "report": jsonable_encoder(report),
+            "confirmation": "type_table_name" if cr.confirm_phrase else "confirm"}
 
 
 @router.delete("/{datasource_id}")
@@ -152,5 +192,5 @@ async def list_versions(
         "id": v.id, "table": v.table_name, "version": v.version, "parent_id": v.parent_id, "action": v.action,
         "change_request_id": v.change_request_id, "row_count": v.row_count, "columns": v.columns,
         "is_dropped": v.is_dropped, "snapshot_stored": bool(v.snapshot_table), "pruned": v.pruned_at is not None,
-        "created_at": v.created_at,
+        "quality_score": (v.profile or {}).get("quality_score"), "created_at": v.created_at,
     } for v in rows.scalars()]

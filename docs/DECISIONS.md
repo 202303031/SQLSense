@@ -99,3 +99,49 @@ rejections and undos. A successful change writes its audit row *inside* the chan
 transaction, so a change can never commit without its log entry. Failures are logged in a
 separate transaction after the rollback (`rolled_back` with the error). The UI's session id is
 taken from an optional `X-Session-Id` header.
+
+### D18. Every table version carries a profile
+`record_version` profiles the table (row count, per-column null rate, distinct count,
+uniqueness, numeric/temporal min/max/mean, duplicate rows, 0–100 quality score) in one aggregate
+query and stores it on `table_versions.profile`. Change detection then compares two stored
+profiles instead of re-scanning both tables. Tables over 1M rows are profiled on a
+TABLESAMPLE (`sampled: true`). Profiling runs in a savepoint: if it fails (e.g. an odd column
+type), the change still commits, just without a profile. Versions recorded before Phase 4 are
+profiled on demand when a report needs them. The quality score is a rough guide (missing
+values, duplicate rows, constant columns), not a grade.
+
+### D19. Rename detection is a scored guess, never an automatic rewrite of data
+A removed and an added column of the same type family are paired as "probably renamed" when
+0.5·name similarity + 0.3·profile similarity + 0.2·same position ≥ 0.5 (greedy one-to-one).
+The only thing done automatically with a rename is *proposing* a rewritten saved query, and
+only if that rewrite passes EXPLAIN on the new data. The user applies it (PATCH). Rejected:
+asking the LLM to repair saved queries (non-deterministic, and a wrong "fix" that runs is worse
+than a query that fails loudly).
+
+### D20. Old-vs-new query comparison runs as the user's read-only role
+Re-validation rewrites the query's table references (sqlglot) to point at the snapshot or
+staged copy, then runs it as `u_<id>_ro` in a READ ONLY transaction with a 5 s timeout. That
+role cannot read `sqlsense_snapshots` tables, so the transaction first GRANTs SELECT on the one
+relation it needs; the grant is rolled back with the transaction and is never visible to any
+other session. `_ro` roles get USAGE (name lookup only) on the snapshot schema. Results are
+compared by row count plus an order-independent md5 of the rows. Rejected: running the
+comparison as the app owner (it can read every user's schema).
+
+### D21. Re-upload is a change request like any other write
+`POST /api/datasources/{id}/reupload` loads the CSV into a staging table in
+`sqlsense_snapshots` and returns the change report plus a ChangeRequest of kind
+`replace_table`. Confirming goes through `executor.execute`, so the replace is snapshotted,
+versioned (`action = reupload`), audited in the same transaction and undoable. Same columns:
+rows are swapped (indexes and grants kept). Different columns: the table is rebuilt and old
+indexes are re-created where their columns still exist. Rejection, expiry and failure drop the
+staged table. The preview pins the table version it was compared against; if the table changed
+before confirmation, confirming is refused (409) because the report no longer describes the
+change. Any user may re-upload their own tables (it is what upload already allows); a
+breaking change (columns removed/renamed/retyped, or a saved query breaks) or a table too big
+to snapshot needs the table name typed, like other destructive statements.
+
+### D22. Saved-query status is only written for the live version
+A report on a staged re-upload or an old version is a "what if"; only a report whose new side
+is the live table updates `saved_queries.last_status` (`ok` / `changed` / `broken`).
+Recent queries are taken from the user's own audit log (through the RLS reader), deduplicated,
+newest 20 that read the table.

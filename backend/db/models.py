@@ -82,6 +82,7 @@ class TableVersion(Base):
     index_defs = Column(JSON, nullable=True)   # [CREATE INDEX ...] to rebuild on restore
     is_dropped = Column(Boolean, nullable=False, server_default="false")
     snapshot_table = Column(String, nullable=True)  # set once superseded; NULL for live or pruned
+    profile = Column(JSON, nullable=True)  # see backend/insights/profile.py
     pruned_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -140,3 +141,21 @@ class AuditLog(Base):
     duration_ms = Column(Integer, nullable=True)
     model_used = Column(String, nullable=True)
     prompt_version = Column(String, nullable=True)
+
+
+class SavedQuery(Base):
+    __tablename__ = "saved_queries"
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    datasource_id = Column(String, ForeignKey("datasources.id", ondelete="CASCADE"), nullable=True)
+    name = Column(String, nullable=False)
+    nl_question = Column(Text, nullable=True)
+    sql = Column(Text, nullable=False)
+    is_template = Column(Boolean, nullable=False, server_default="false")
+    parameters = Column(JSON, nullable=True)   # for templates: [{"name", "type", "default"}]
+    last_status = Column(String, nullable=True)  # ok | broken | changed
+    last_checked_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

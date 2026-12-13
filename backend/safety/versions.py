@@ -10,6 +10,7 @@ is no longer possible.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,9 @@ from backend.core.config import cfg
 from backend.db.isolation import SNAPSHOT_SCHEMA, check_schema, ro_role, rw_role
 from backend.db.models import TableEmbedding, TableVersion
 from backend.ingest.csv_loader import assert_identifier
+from backend.insights.profile import profile_table
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -32,7 +36,11 @@ class TableState:
 
 
 def _q(schema: str, table: str) -> str:
-    return f'"{check_schema(schema)}"."{assert_identifier(table)}"'
+    schema = schema if schema == SNAPSHOT_SCHEMA else check_schema(schema)
+    return f'"{schema}"."{assert_identifier(table)}"'
+
+
+qualified = _q
 
 
 async def table_state(session: AsyncSession, schema: str, table: str, count_rows: bool = True) -> TableState:
@@ -60,17 +68,44 @@ async def record_version(session: AsyncSession, *, user_id: str, schema: str, ta
                          change_request_id: str | None = None,
                          restored_from: TableVersion | None = None) -> TableVersion:
     state = await table_state(session, schema, table)
+    profile = await safe_profile(session, _q(schema, table), state.columns) if state.exists else None
     v = TableVersion(
         id=str(uuid.uuid4()), user_id=user_id, datasource_id=datasource_id or (parent.datasource_id if parent else None),
         table_name=table, version=(parent.version + 1) if parent else 1,
         parent_id=parent.id if parent else None, restored_from_id=restored_from.id if restored_from else None,
         action=action, change_request_id=change_request_id, row_count=state.row_count if state.exists else 0,
-        columns=state.columns, index_defs=state.index_defs, is_dropped=not state.exists,
+        columns=state.columns, index_defs=state.index_defs, is_dropped=not state.exists, profile=profile,
     )
     session.add(v)
     await session.flush()
     await sync_registry(session, v.datasource_id, table, exists=state.exists, columns=state.columns or [])
     return v
+
+
+async def safe_profile(session: AsyncSession, relation: str, columns: list[dict] | None) -> dict | None:
+    """Profile in a savepoint: a profiling failure must never abort the change it describes."""
+    try:
+        async with session.begin_nested():
+            return await profile_table(session, relation, columns or [])
+    except Exception as e:  # noqa: BLE001 - the profile is advisory
+        log.warning("profiling %s failed: %s", relation, e)
+        return None
+
+
+async def relation_of(session: AsyncSession, schema: str, v: TableVersion) -> tuple[str, str] | None:
+    """Where the content of version `v` lives now, as (schema, table): its snapshot, or the
+    live table if it is the newest version. None if dropped or no longer stored."""
+    if v.snapshot_table:
+        return SNAPSHOT_SCHEMA, v.snapshot_table
+    latest = await latest_version(session, v.user_id, v.table_name)
+    if latest and latest.id == v.id and not v.is_dropped:
+        return schema, v.table_name
+    return None
+
+
+async def source_of(session: AsyncSession, schema: str, v: TableVersion) -> str | None:
+    rel = await relation_of(session, schema, v)
+    return _q(*rel) if rel else None
 
 
 async def sync_registry(session: AsyncSession, datasource_id: str | None, table: str, exists: bool,
@@ -120,19 +155,28 @@ async def restore(session: AsyncSession, schema: str, source: TableVersion) -> N
     if not source.snapshot_table:
         raise LookupError(f"Version {source.version} of {source.table_name} has no stored snapshot (pruned or too large)")
     snap = f'{SNAPSHOT_SCHEMA}."{source.snapshot_table}"'
-    live = await table_state(session, schema, source.table_name, count_rows=False)
-    if live.exists and live.columns == source.columns and sorted(live.index_defs or []) == sorted(source.index_defs or []):
-        # Same structure: swap the rows only (keeps grants, ownership and indexes).
-        await session.execute(text(f"TRUNCATE {table}"))
-        await session.execute(text(f"INSERT INTO {table} SELECT * FROM {snap}"))
-        return
-    # Structure changed (ALTER/DROP/index change): rebuild the table and its indexes.
-    await session.execute(text(f"DROP TABLE IF EXISTS {table}"))
-    await session.execute(text(f"CREATE TABLE {table} AS TABLE {snap}"))
-    await session.execute(text(f"ALTER TABLE {table} OWNER TO {rw_role(schema)}"))
-    await session.execute(text(f"GRANT SELECT ON {table} TO {ro_role(schema)}"))
-    for ddl in source.index_defs or []:
+    await replace_contents(session, schema, source.table_name, snap, source.columns or [], source.index_defs)
+
+
+async def replace_contents(session: AsyncSession, schema: str, table: str, relation: str,
+                           columns: list[dict], index_defs: list[str] | None) -> bool:
+    """Make the live table hold exactly the rows of `relation` (a snapshot or staged upload).
+
+    Same columns: swap the rows only (keeps grants, ownership and indexes). Otherwise rebuild
+    the table and recreate `index_defs` (None keeps none). Returns True if it was rebuilt."""
+    live_q = _q(schema, table)
+    live = await table_state(session, schema, table, count_rows=False)
+    if live.exists and live.columns == columns and (index_defs is None or sorted(live.index_defs or []) == sorted(index_defs)):
+        await session.execute(text(f"TRUNCATE {live_q}"))
+        await session.execute(text(f"INSERT INTO {live_q} SELECT * FROM {relation}"))
+        return False
+    await session.execute(text(f"DROP TABLE IF EXISTS {live_q}"))
+    await session.execute(text(f"CREATE TABLE {live_q} AS TABLE {relation}"))
+    await session.execute(text(f"ALTER TABLE {live_q} OWNER TO {rw_role(schema)}"))
+    await session.execute(text(f"GRANT SELECT ON {live_q} TO {ro_role(schema)}"))
+    for ddl in index_defs or []:
         await session.execute(text(ddl))
+    return True
 
 
 async def prune(session: AsyncSession, user_id: str, table: str) -> int:

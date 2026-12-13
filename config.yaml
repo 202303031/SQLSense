@@ -34,3 +34,9 @@ safety:
   snapshot_max_rows: 2000000    # larger tables can still be changed, but without undo
   snapshot_keep_versions: 20
   snapshot_max_age_days: 30
+
+insights:
+  # Change reports (backend/insights/changes.py)
+  null_rate_jump: 0.05          # flag a column whose share of missing values rises by more than this
+  recent_queries: 20            # recent reads from the audit log re-checked after a change
+  compare_timeout_seconds: 5    # per query, when comparing results before vs after

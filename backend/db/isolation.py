@@ -54,6 +54,10 @@ def provision_sql(schema_name: str) -> list[str]:
         f"GRANT USAGE, CREATE ON SCHEMA {s} TO {rw}",
         f"ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT SELECT ON TABLES TO {ro}",
         f"ALTER DEFAULT PRIVILEGES FOR ROLE {rw} IN SCHEMA {s} GRANT SELECT ON TABLES TO {ro}",
+        # Name lookup only: no table in the snapshot schema is readable without a SELECT grant,
+        # which change reports give one snapshot at a time inside a rolled-back transaction.
+        f"""DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace WHERE nspname = '{SNAPSHOT_SCHEMA}')
+              THEN GRANT USAGE ON SCHEMA {SNAPSHOT_SCHEMA} TO {ro}; END IF; END $$""",
         f"""DO $$ DECLARE r record; BEGIN
               FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = '{s}' LOOP
                 EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', '{s}', r.tablename, '{rw}');

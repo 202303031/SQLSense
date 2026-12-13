@@ -2,6 +2,18 @@
 
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
+### Added (Phase 4: change intelligence)
+- Every table version stores a profile (null rates, distinct counts, uniqueness, min/max/mean, duplicate rows) and a 0–100 data quality score (migration `c4e8f1a2b3d5`).
+- `POST /api/datasources/{id}/reupload`: stages a new CSV and returns a "what changed" report plus a `replace_table` change request; confirm/reject/undo through `/api/sql/changes/{id}/…`.
+- Change reports: schema diff (added, removed, retyped, probably renamed), data findings (row count, null-rate jumps > 5 pp, lost uniqueness, new duplicate rows, values outside the old range), a plain-language summary and recommendations with actions.
+- Saved and recent queries are re-checked after a change: still runs (EXPLAIN), same results (count + checksum, before vs after), with a deterministic fix for renamed columns.
+- `GET /api/versions/{id}/report`; saved queries CRUD at `/api/saved-queries`.
+- `insights` section in `config.yaml` (thresholds, number of recent queries, comparison timeout).
+
+### Changed (Phase 4)
+- Per-user read-only roles get USAGE on `sqlsense_snapshots` (lookup only; no table there is readable without a per-transaction grant).
+- `GET /api/datasources/{id}/versions` includes `quality_score`.
+
 ### Added (Phase 3: audit log)
 - `audit_log` table (migration `b7d2a9c4e611`): append-only via triggers, per-user row-level security.
 - Every read, NL query, upload, preview, confirmation, execution, rejection and undo is logged, including failures.

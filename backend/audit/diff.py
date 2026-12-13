@@ -6,21 +6,10 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.db.isolation import SNAPSHOT_SCHEMA
 from backend.db.models import TableVersion
-from backend.safety.versions import latest_version
+from backend.safety.versions import source_of
 
 MAX_DIFF_ROWS = 50
-
-
-async def _source(s: AsyncSession, schema: str, v: TableVersion) -> str | None:
-    """Where the content of version `v` lives now: its snapshot, or the live table if newest."""
-    if v.snapshot_table:
-        return f'{SNAPSHOT_SCHEMA}."{v.snapshot_table}"'
-    latest = await latest_version(s, v.user_id, v.table_name)
-    if latest and latest.id == v.id and not v.is_dropped:
-        return f'"{schema}"."{v.table_name}"'
-    return None
 
 
 async def version_diff(s: AsyncSession, schema: str, before: TableVersion | None, after: TableVersion | None) -> dict[str, Any]:
@@ -36,7 +25,7 @@ async def version_diff(s: AsyncSession, schema: str, before: TableVersion | None
         + [{"column": c, "change": "retyped", "from": bcols[c], "to": acols[c]} for c in bcols if c in acols and bcols[c] != acols[c]]
     )
     out["row_count"] = {"before": before.row_count, "after": after.row_count}
-    src_b, src_a = await _source(s, schema, before), await _source(s, schema, after)
+    src_b, src_a = await source_of(s, schema, before), await source_of(s, schema, after)
     if not src_b:
         out["reason"] = "The before-image is no longer stored (retention limit)"
         return out

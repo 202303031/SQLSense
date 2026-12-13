@@ -25,7 +25,7 @@ from backend.core.config import cfg
 from backend.db.database import AsyncSessionLocal
 from backend.db.isolation import reset_scope, set_user_scope, user_session
 from backend.db.models import ChangeRequest, TableVersion, User
-from backend.safety import versions
+from backend.safety import replace, versions
 from backend.safety.classifier import Classification, StatementClass, classify
 from backend.safety.policy import DML_KINDS, decide
 
@@ -257,6 +257,10 @@ def _cr_audit(cr: ChangeRequest, ctx: dict | None) -> dict:
 
 # ----------------------------------------------------------------------------- execute
 
+def _version_action(kind: str) -> str:
+    return "reupload" if kind == replace.KIND else "write" if kind in DML_KINDS else "ddl"
+
+
 async def _load_cr(s: AsyncSession, user: User, cr_id: str) -> ChangeRequest:
     cr = (await s.execute(select(ChangeRequest).where(ChangeRequest.id == cr_id, ChangeRequest.user_id == user.id)
                           .with_for_update())).scalars().first()
@@ -271,6 +275,7 @@ async def reject(user: User, cr_id: str, ctx: dict | None = None) -> ChangeReque
         if cr.status != "previewed":
             raise Conflict(f"Change request is {cr.status}")
         cr.status = "rejected"
+        await replace.discard(s, cr)
         await audit.record(s, **_cr_audit(cr, ctx), action_type="reject", status="rejected")
         await s.commit()
         return cr
@@ -286,13 +291,15 @@ async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | N
             raise Conflict(f"Change request is already {cr.status}")
         if cr.expires_at < datetime.now(timezone.utc):
             cr.status = "expired"
+            await replace.discard(s, cr)
             await s.commit()
             raise Gone("Preview expired; preview the statement again")
         if cr.confirm_phrase and (confirm_phrase or "").strip() != cr.confirm_phrase:
             raise SafetyError(f"Type the table name '{cr.confirm_phrase}' to confirm this change")
-        c = classify(cr.sql)  # re-check: policy may have changed or role been revoked since preview
-        if sql_hash(c.sql) != cr.sql_hash or not decide(c, user.role).allowed:
-            raise Forbidden("Statement no longer allowed")
+        if cr.kind != replace.KIND:  # a re-upload has no SQL to re-check; it only touches the user's own table
+            c = classify(cr.sql)  # re-check: policy may have changed or role been revoked since preview
+            if sql_hash(c.sql) != cr.sql_hash or not decide(c, user.role).allowed:
+                raise Forbidden("Statement no longer allowed")
         await audit.record(s, **_cr_audit(cr, ctx), action_type="execute", status="confirmed")
         await s.commit()  # release the row lock before the long transaction
 
@@ -312,15 +319,18 @@ async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | N
                 if parent is not None and cr.kind not in INVERSE_SQL_KINDS:
                     await versions.snapshot(s, schema, parent)
 
-            await set_user_scope(s, schema, "rw", timeout_s=int(cfg("safety", "write_timeout_seconds", default=60)))
-            result = await s.execute(user_sql(cr.sql))
-            rows = max(int(result.rowcount or 0), 0)
-            await reset_scope(s)
+            if cr.kind == replace.KIND:
+                rows = await replace.apply(s, schema, cr)
+            else:
+                await set_user_scope(s, schema, "rw", timeout_s=int(cfg("safety", "write_timeout_seconds", default=60)))
+                result = await s.execute(user_sql(cr.sql))
+                rows = max(int(result.rowcount or 0), 0)
+                await reset_scope(s)
 
             new_ids = []
             for t, parent in parents.items():
                 v = await versions.record_version(
-                    s, user_id=user.id, schema=schema, table=t, action="ddl" if cr.kind not in DML_KINDS else "write",
+                    s, user_id=user.id, schema=schema, table=t, action=_version_action(cr.kind),
                     datasource_id=cr.datasource_id, parent=parent, change_request_id=cr.id)
                 new_ids.append(v.id)
                 await versions.prune(s, user.id, t)
@@ -344,6 +354,7 @@ async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | N
             async with AsyncSessionLocal() as s2:
                 failed = await _load_cr(s2, user, cr_id)
                 failed.status, failed.error = "failed", msg
+                await replace.discard(s2, failed)
                 await audit.record(s2, **_cr_audit(failed, ctx), action_type="execute", final_sql_executed=failed.sql,
                                    status="rolled_back", error=msg,
                                    duration_ms=int((time.monotonic() - start) * 1000))
