@@ -75,8 +75,10 @@ async def upload_datasource(
     await db.commit()
     await describe_table(schema_name, result.table_name, ds.id, db)
     await adopt_table(db, schema_name, result.table_name)
+    # The name may have belonged to a deleted datasource, whose versions are kept: continue that chain.
+    parent = await versions.latest_version(db, current_user.id, result.table_name)
     v = await versions.record_version(db, user_id=current_user.id, schema=schema_name, table=result.table_name,
-                                      action="upload", datasource_id=ds.id, parent=None)
+                                      action="upload", datasource_id=ds.id, parent=parent)
     await audit.record(db, user_id=current_user.id, action_type="upload", datasource_id=ds.id,
                        original_nl_request=f"upload {file.filename}", statement_class="DDL",
                        target_table=result.table_name, rows_affected=result.row_count, status="executed",
@@ -128,6 +130,10 @@ async def delete_datasource(
     schema_name = assert_identifier(current_user.schema_name)
     for t in await _tables_of(db, ds.id):
         await db.execute(text(f'DROP TABLE IF EXISTS "{schema_name}"."{assert_identifier(t)}"'))
+        latest = await versions.latest_version(db, current_user.id, t)
+        if latest is not None and not latest.is_dropped:  # the history shows the table ended here
+            await versions.record_version(db, user_id=current_user.id, schema=schema_name, table=t,
+                                          action="delete", datasource_id=ds.id, parent=latest)
     # Deleting a datasource deletes its data, including undo snapshots. Version rows stay (history).
     snaps = await db.execute(select(TableVersion).where(TableVersion.datasource_id == ds.id,
                                                         TableVersion.snapshot_table.is_not(None)))

@@ -240,7 +240,7 @@ export interface TableVersion {
   table: string;
   version: number;
   parent_id: string | null;
-  action: 'upload' | 'reupload' | 'write' | 'ddl' | 'undo' | string;
+  action: 'upload' | 'reupload' | 'write' | 'ddl' | 'undo' | 'baseline' | 'delete' | string;
   change_request_id: string | null;
   row_count: number | null;
   columns: TableColumn[] | null;

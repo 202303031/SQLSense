@@ -2,7 +2,7 @@
 from sqlalchemy import text
 
 from backend.db.database import AsyncSessionLocal
-from tests.conftest import admin_session, register, rows_of, run_sql, upload_csv
+from tests.conftest import admin_session, make_admin, register, rows_of, run_sql, upload_csv
 
 CSV = b"id,name,salary\n1,ann,100\n2,bob,200\n3,cy,300\n4,dee,400\n"
 
@@ -203,3 +203,38 @@ async def test_saved_query_crud_and_validation(client):
     assert (await client.delete(f"/api/saved-queries/{sq}", headers=other)).status_code == 404
     assert (await client.delete(f"/api/saved-queries/{sq}", headers=h)).status_code == 200
     assert (await client.get(f"/api/saved-queries/{sq}", headers=h)).status_code == 404
+
+
+async def _upload_after_delete(client, h, first_ds, body):
+    assert (await client.delete(f"/api/datasources/{first_ds}", headers=h)).status_code == 200
+    ds = await upload_csv(client, h, body=body)  # same table name, `employees`, again
+    vs = (await client.get(f"/api/datasources/{ds}/versions", headers=h)).json()
+    assert [v["table"] for v in vs] == ["employees"]
+    report = (await client.get(f"/api/versions/{vs[0]['id']}/report", headers=h))
+    assert report.status_code == 200, report.text
+    return ds, vs[0], report.json()
+
+
+async def test_upload_reuses_name_of_deleted_datasource(client):
+    """Deleting a datasource keeps its version rows; an upload that gets the same table name
+    used to write version 1 again (UniqueViolation, HTTP 500)."""
+    h, ds = await setup(client)
+    ds2, v, report = await _upload_after_delete(client, h, ds, b"code,label\n1,x\n2,y\n")
+    assert v["version"] == 3 and v["action"] == "upload"  # 1 upload, 2 delete, 3 upload
+    # The deleted table is not the "before" of the new one: the report describes a new table.
+    assert report["row_count"]["before"] is None and report["row_count"]["after"] == 2
+    assert {c["column"] for c in report["schema"]["added"]} == {"code", "label"}
+    assert report["schema"]["removed"] == [] and report["schema"]["renamed"] == []
+    assert await rows_of(client, h, "SELECT label FROM employees ORDER BY code") == [["x"], ["y"]]
+
+
+async def test_upload_after_drop_then_delete(client):
+    """The newest version is already a dropped one (DROP TABLE, then delete the datasource)."""
+    h, ds = await setup(client)
+    await make_admin(client, h)  # DROP TABLE is admin-only
+    r = await client.post("/api/sql/preview", headers=h, json={"sql": "DROP TABLE employees", "datasource_id": ds})
+    assert r.status_code == 200, r.text
+    assert (await confirm(client, h, r.json()["change_request_id"], "employees")).status_code == 200
+    _, v, report = await _upload_after_delete(client, h, ds, CSV)
+    assert v["version"] == 3  # 1 upload, 2 ddl (dropped), 3 upload: no extra version for an absent table
+    assert report["row_count"]["before"] is None and report["schema"]["removed"] == []

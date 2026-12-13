@@ -4,6 +4,7 @@
 
 ### Fixed (Phase 6)
 - Registrations at the same time could fail with HTTP 500 "tuple concurrently updated": each one granted USAGE on the shared `sqlsense_snapshots` schema. Provisioning now takes a transaction-scoped advisory lock before that grant.
+- Uploading a CSV whose table name had belonged to a deleted datasource returned HTTP 500 (`uq_table_versions_user_table_version`): uploads always wrote version 1, but deleting a datasource keeps its version rows. Uploads now continue the table's version chain, deleting a datasource records a dropped `delete` version for each table, and the change report of a version that follows a dropped one describes a new table instead of comparing with the dropped one.
 
 ### Added (Phase 5: frontend)
 - `docs/api-contract.md` covers every endpoint (direct SQL, history, versions, reports, saved queries, re-upload) and the exact stream format; `frontend/src/api/types.ts` mirrors it (D29).

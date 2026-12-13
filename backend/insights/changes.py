@@ -473,7 +473,8 @@ async def version_report(user: User, version_id: str) -> dict[str, Any] | None:
         if v is None:
             return None
         parent = await s.get(TableVersion, v.parent_id) if v.parent_id else None
-        new, old = await side_of(s, user, v), await side_of(s, user, parent)
+        # After a dropped version the table starts again: report it like a first version.
+        new, old = await side_of(s, user, v), (None if parent is None or parent.is_dropped else await side_of(s, user, parent))
         latest = await versions.latest_version(s, user.id, v.table_name)
         meta = {"id": v.id, "table": v.table_name, "version": v.version, "action": v.action,
                 "parent_id": v.parent_id, "created_at": v.created_at}

@@ -75,7 +75,7 @@ class TableVersion(Base):
     version = Column(Integer, nullable=False)
     parent_id = Column(String, ForeignKey("table_versions.id"), nullable=True)
     restored_from_id = Column(String, ForeignKey("table_versions.id"), nullable=True)
-    action = Column(String, nullable=False)  # upload | reupload | write | ddl | undo
+    action = Column(String, nullable=False)  # upload | reupload | write | ddl | undo | baseline | delete
     change_request_id = Column(String, nullable=True)
     row_count = Column(Integer, nullable=True)
     columns = Column(JSON, nullable=True)      # [{"name", "type"}]

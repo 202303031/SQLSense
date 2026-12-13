@@ -23,7 +23,7 @@ this user, 404 not found (also for other users' objects), 409 conflict or expire
 | GET | `/api/datasources` | — | `Datasource[]` |
 | POST | `/api/datasources/upload` | `multipart(file, name)` | `Datasource` |
 | POST | `/api/datasources/{id}/reupload` | `multipart(file, table?)` | `ReuploadResponse` |
-| DELETE | `/api/datasources/{id}` | — | `{status}` |
+| DELETE | `/api/datasources/{id}` | — | `{status}` (drops its tables; their version history is kept and gets a dropped `delete` version) |
 | GET | `/api/datasources/{id}/schema` | — | `{tables: TableSchema[]}` |
 | GET | `/api/datasources/{id}/preview` | `?table=&limit=` | `{columns, rows}` |
 | GET | `/api/datasources/{id}/versions` | — | `TableVersion[]` (by table, newest first) |
