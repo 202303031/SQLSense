@@ -120,7 +120,7 @@ Defined in `backend/agent/state.py`:
 | Backend | Python 3.11, FastAPI, SQLAlchemy 2 + psycopg3, Alembic, Pydantic v2 |
 | Agent | LangGraph, litellm (model wrapper), sqlglot (SQL parsing) |
 | Storage | Postgres 16 (Docker), pgvector for schema embeddings |
-| Embeddings | sentence-transformers `all-MiniLM-L6-v2` (local, no API key) |
+| Embeddings | sentence-transformers `all-MiniLM-L6-v2`, saved once to `models/` by `make models` (local, no API key, no download at runtime) |
 | Observability | Langfuse (self-hosted via docker-compose) |
 
 ## Models
@@ -164,7 +164,9 @@ sqlsense/
 | `agent.max_repair_attempts` | `3` | Max repair loops |
 | `agent.row_limit` | `1000` | LIMIT injected by validate |
 | `agent.query_timeout_seconds` | `10` | Postgres statement_timeout |
-| `embedding.model` | `all-MiniLM-L6-v2` | sentence-transformers model |
+| `embedding.model` | `sentence-transformers/all-MiniLM-L6-v2` | Model `make models` fetches |
+| `embedding.path` | `models/all-MiniLM-L6-v2` | Where the API loads it from (never downloads it) |
+| `embedding.warm_on_start` | `true` | Load the model in the background at startup |
 | `ingest.max_file_size_mb` | `50` | CSV upload size cap |
 | `ingest.max_columns` | `200` | CSV column cap |
 | `safety.extra_allowed_functions` | `[]` | Functions user SQL may call beyond the built-in allowlist |
@@ -230,11 +232,16 @@ _To be filled in Phase 4._
 
 ```bash
 cp .env.example .env      # add at least one LLM key and a JWT_SECRET
-make dev                  # installs deps, starts Postgres, migrates, runs API (:8000) + web (:5173)
+make dev                  # installs deps and the embedding model, starts Postgres, migrates, runs API (:8000) + web (:5173)
 make test                 # test suite (fake LLM, needs `make db`)
 ```
 
 Requires Python 3.12 (via `uv`), Node 20+, and Docker.
+
+`make models` saves the embedding model to `models/` (about 90 MB, once; `make setup` runs it).
+The API only loads it from there. Without it, table lookup falls back to non-vector matching,
+the API logs a warning, and `/health` shows `embedding.ok: false` (an optional check: it does not
+make the status `degraded`; `?deep=true` also embeds a test sentence).
 
 Frontend checks: `cd frontend && npm run build && npm run lint && npm test` (Vitest).
 To run the web app against an API on another port: `API_URL=http://localhost:8010 npm run dev`.

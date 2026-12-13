@@ -9,8 +9,9 @@ from sqlalchemy import text
 
 from backend.api import auth, datasources, history, insights, practice, query, sql
 from backend.core import llm
-from backend.core.config import DEV_JWT_SECRET, get_settings
+from backend.core.config import DEV_JWT_SECRET, cfg, get_settings
 from backend.db.database import engine, sandbox_ro_engine, sandbox_rw_engine
+from backend.ingest import embedding
 
 log = logging.getLogger("sqlsense")
 settings = get_settings()
@@ -38,6 +39,11 @@ async def lifespan(_app: FastAPI):
             log.warning(RUNTIME_SUPERUSER_WARNING, name)
     except Exception as e:  # the DB may be down at startup; /health reports it
         log.warning("could not check the runtime database role: %s", e)
+    if not embedding.model_present():
+        log.warning("embedding model missing at %s: run `make models` (table lookup falls back to "
+                    "non-vector matching)", embedding.model_path())
+    elif cfg("embedding", "warm_on_start", default=True):
+        _app.state.embedding_warmup = asyncio.create_task(asyncio.to_thread(embedding.warm))  # keep a reference
     yield
 
 
@@ -84,5 +90,9 @@ async def health(deep: bool = False):
         except Exception as e:
             checks["llm"].update(ok=False, live=True, error=str(e)[:300])
 
-    ok = all(c["ok"] for c in checks.values())
+    # Optional: without the model, table lookup falls back to non-vector matching.
+    checks["embedding"] = await asyncio.to_thread(embedding.status, deep)
+    checks["embedding"]["required"] = False
+
+    ok = all(c["ok"] for c in checks.values() if c.get("required", True))
     return JSONResponse({"status": "ok" if ok else "degraded", "checks": checks}, status_code=200 if ok else 503)

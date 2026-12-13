@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import logging
 import uuid
-from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import text
@@ -13,24 +12,9 @@ from backend.core.config import cfg
 from backend.core.llm import acompletion, text_of
 from backend.db.models import TableEmbedding
 from backend.ingest.csv_loader import assert_identifier
+from backend.ingest.embedding import embed
 
 log = logging.getLogger(__name__)
-
-
-@lru_cache
-def _embedder() -> Any:
-    from sentence_transformers import SentenceTransformer  # heavy import, load on first use
-
-    return SentenceTransformer(cfg("embedding", "model", default="all-MiniLM-L6-v2"))
-
-
-def embed(text_: str) -> list[float] | None:
-    """Embed text, or return None if the model can't be loaded (e.g. offline)."""
-    try:
-        return _embedder().encode(text_).tolist()
-    except Exception as e:  # pragma: no cover - depends on network/model cache
-        log.warning("Embedding unavailable, falling back to non-vector table lookup: %s", e)
-        return None
 
 
 DESCRIBE_PROMPT = """You write data-dictionary entries.

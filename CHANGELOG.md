@@ -4,6 +4,10 @@
 
 ### Changed (Phase 6)
 - The agent graph no longer uses a checkpointer. `MemorySaver` kept every run's state in memory and nothing read it back; `/api/query` now reads the final state from the run's output (D31, defect #11).
+- The embedding model is saved once to `models/` by `make models` (`make setup` runs it) and the API loads it from there with `local_files_only`; it never downloads it at runtime. It is loaded in the background at startup (`embedding.warm_on_start`). New settings `embedding.path` and `embedding.warm_on_start`; `embedding.model` is now the full HuggingFace id (D32, defect #10).
+
+### Added (Phase 6)
+- `/health` reports `embedding` (`ok`, `model`, `path`, `loaded`; with `?deep=true` also `dim` from a test sentence). It is optional (`required: false`) and does not make the status `degraded`.
 
 ### Fixed (Phase 6)
 - Registrations at the same time could fail with HTTP 500 "tuple concurrently updated": each one granted USAGE on the shared `sqlsense_snapshots` schema. Provisioning now takes a transaction-scoped advisory lock before that grant.

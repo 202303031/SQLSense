@@ -4,7 +4,7 @@ VENV  := .venv
 PY    := $(VENV)/bin/python
 export PYTHONPATH := $(CURDIR)
 
-.PHONY: help setup db migrate dev api web test test-live check-models eval clean-db
+.PHONY: help setup models db migrate dev api web test test-live check-models eval clean-db
 
 help:  ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -16,6 +16,10 @@ setup: $(PY)  ## install pinned backend + frontend deps
 	VIRTUAL_ENV=$(VENV) uv pip install -q -r backend/requirements-dev.txt
 	cd frontend && npm ci --silent
 	@test -f .env || (cp .env.example .env && echo "Created .env from .env.example: add an LLM API key")
+	@$(MAKE) --no-print-directory models
+
+models: $(PY)  ## save the embedding model to models/ (once; the API never downloads it)
+	$(PY) tools/fetch_model.py
 
 db:  ## start Postgres (docker compose) and wait until healthy
 	docker compose up -d --wait postgres

@@ -262,3 +262,16 @@ compiled without one. `/api/query` takes the final state from the run's own `on_
 event. The audit log and `query_runs` remain the record of a run. Revisit if conversations
 span several requests. Its tables would then come from an Alembic migration, not
 `checkpointer.setup()`.
+
+### D32. The embedding model is a local file, never a runtime download
+`SentenceTransformer("all-MiniLM-L6-v2")` downloaded the model from HuggingFace the first time
+a request needed it (defect #10). An offline or rate-limited machine then retried the download
+on every upload and question, and nothing reported it. Now `make models` (tools/fetch_model.py,
+run by `make setup`) saves the model to `embedding.path` (`models/`, gitignored). The API loads
+it only from there, with `local_files_only`, in a background thread at startup. If the files
+are missing, embedding returns None and warns once, and the agent falls back to non-vector
+table lookup as before. `/health` reports it as an optional check: a missing model is visible
+(`ok: false`) but does not make the instance `degraded`/503, because the app still answers
+questions without it. Rejected: failing startup without the model (retrieval degrades
+gracefully), and keeping the HuggingFace cache as the source (a cold machine still downloads
+during a request).

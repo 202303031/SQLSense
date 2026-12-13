@@ -2,6 +2,9 @@
 .env
 .env.local
 
+# Embedding model (`make models`)
+/models/
+
 # Python
 __pycache__/
 *.py[cod]
