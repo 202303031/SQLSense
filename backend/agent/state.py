@@ -20,6 +20,8 @@ class AgentState(TypedDict):
     columns: List[str]
     rows: List[List[Any]]
     row_count: int
+    truncated: bool                   # rows or cells were cut (sandbox row/byte caps)
+    truncated_reason: Optional[str]
     db_error: Optional[str]
     last_error_stage: Optional[str]   # 'validate' | 'execute'
 

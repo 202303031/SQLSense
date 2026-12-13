@@ -13,6 +13,7 @@ from ..agent.graph import graph
 from ..audit import log as audit
 from ..db.database import AsyncSessionLocal, get_db
 from ..db.models import Datasource, QueryRun, User
+from ..safety.errors import TooBusy
 from .deps import get_current_user
 from .schemas import QueryRequest, QueryRun as QueryRunSchema
 
@@ -105,6 +106,7 @@ async def run_query(
             else:
                 yield sse({"step": "answer", "status": "completed", "ts": _now(), "payload": {
                     "columns": final.get("columns", []), "rows": final.get("rows", []), "sql": sql,
+                    "truncated": final.get("truncated", False), "truncated_reason": final.get("truncated_reason"),
                     "explanation": final.get("explanation", ""), "total_ms": total_ms,
                     "tokens": final.get("tokens", {}), "model_used": final.get("model_used"),
                 }})
@@ -130,6 +132,9 @@ async def run_query(
                     }),
                 ))
                 await session.commit()
+        except TooBusy as e:  # the stream has started, so this cannot be an HTTP 429
+            yield sse({"step": "error", "status": "completed", "ts": _now(),
+                       "payload": {"message": str(e), "stage": "busy", "status_code": e.status_code}})
         except Exception as e:
             yield sse({"step": "error", "status": "completed", "ts": _now(),
                        "payload": {"message": f"{type(e).__name__}: {e}", "stage": "internal"}})

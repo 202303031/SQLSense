@@ -4,20 +4,24 @@ Each user has a schema `u_<hex>` and two NOLOGIN roles:
   u_<hex>_ro  USAGE on the schema + SELECT on its tables     (reads, previews, EXPLAIN)
   u_<hex>_rw  owns the schema's tables, USAGE + CREATE        (confirmed writes and DDL)
 Neither role has any privilege on another user's schema or on the app tables in `public`,
-so isolation holds even if application code has a bug. The app connects as `app_owner`
-and switches with SET LOCAL ROLE inside each transaction.
+so isolation holds even if application code has a bug.
+
+Who may switch to them (SET ROLE), set up by `provision_sql` and migration d1e2f3a4b5c6:
+  sqlsense_app         the runtime: ADMIN on both, INHERIT + SET on _rw (it snapshots,
+                       restores and adopts the user's tables), nothing usable on _ro
+  sqlsense_sandbox_ro  SET only on _ro: every read of user SQL (backend/safety/sandbox.py)
+  sqlsense_sandbox_rw  SET only on _rw: preview dry runs, always rolled back
+The sandbox roles have no privileges of their own, so escaping SET ROLE there gains nothing.
 """
 from __future__ import annotations
 
 import re
-from contextlib import asynccontextmanager
-from typing import AsyncIterator, Literal
+from typing import Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.core.config import cfg
-from .database import AsyncSessionLocal
+from backend.core.config import APP_ROLE, SANDBOX_RO_ROLE, SANDBOX_RW_ROLE, cfg
 
 SCHEMA_RE = re.compile(r"^u_[0-9a-f]{32}$|^eval_[a-z0-9_]{1,40}$")
 SNAPSHOT_SCHEMA = "sqlsense_snapshots"
@@ -49,13 +53,14 @@ def provision_sql(schema_name: str) -> list[str]:
         f"CREATE SCHEMA IF NOT EXISTS {s}",
         ensure_role(ro),
         ensure_role(rw),
+        *membership_sql(schema_name),
         f"REVOKE ALL ON SCHEMA {s} FROM PUBLIC",
         f"GRANT USAGE ON SCHEMA {s} TO {ro}",
         f"GRANT USAGE, CREATE ON SCHEMA {s} TO {rw}",
         f"ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT SELECT ON TABLES TO {ro}",
         f"ALTER DEFAULT PRIVILEGES FOR ROLE {rw} IN SCHEMA {s} GRANT SELECT ON TABLES TO {ro}",
-        # Name lookup only: no table in the snapshot schema is readable without a SELECT grant,
-        # which change reports give one snapshot at a time inside a rolled-back transaction.
+        # Name lookup only: a snapshot or staged upload is readable only by its owner's _ro role,
+        # which gets SELECT on it when it is created (backend/safety/versions.py, replace.py).
         f"""DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace WHERE nspname = '{SNAPSHOT_SCHEMA}')
               THEN GRANT USAGE ON SCHEMA {SNAPSHOT_SCHEMA} TO {ro}; END IF; END $$""",
         f"""DO $$ DECLARE r record; BEGIN
@@ -63,6 +68,29 @@ def provision_sql(schema_name: str) -> list[str]:
                 EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', '{s}', r.tablename, '{rw}');
                 EXECUTE format('GRANT SELECT ON %I.%I TO %I', '{s}', r.tablename, '{ro}');
               END LOOP; END $$""",
+    ]
+
+
+def membership_sql(schema_name: str) -> list[str]:
+    """Who may switch to the user's roles (see the module docstring). Each grant only runs if
+    the grantee exists, so older migrations that call provision_sql keep working."""
+    ro, rw = ro_role(schema_name), rw_role(schema_name)
+
+    def if_role(role: str, body: str) -> str:
+        return f"DO $$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') THEN {body} END IF; END $$"
+
+    def admin(target: str, usable: bool) -> str:
+        # A role sqlsense_app created already has ADMIN on it (and may not grant that to itself).
+        opts = "TRUE" if usable else "FALSE"
+        return (f"IF NOT EXISTS (SELECT FROM pg_auth_members WHERE roleid = '{target}'::regrole "
+                f"AND member = '{APP_ROLE}'::regrole AND admin_option) THEN "
+                f"GRANT {target} TO {APP_ROLE} WITH ADMIN TRUE, INHERIT {opts}, SET {opts}; END IF;")
+
+    return [
+        if_role(APP_ROLE, admin(ro, usable=False) + " " + admin(rw, usable=True)
+                + f" GRANT {rw} TO {APP_ROLE} WITH INHERIT TRUE, SET TRUE;"),
+        if_role(SANDBOX_RO_ROLE, f"GRANT {ro} TO {SANDBOX_RO_ROLE} WITH INHERIT FALSE, SET TRUE;"),
+        if_role(SANDBOX_RW_ROLE, f"GRANT {rw} TO {SANDBOX_RW_ROLE} WITH INHERIT FALSE, SET TRUE;"),
     ]
 
 
@@ -95,26 +123,3 @@ async def reset_scope(session: AsyncSession) -> None:
     await session.execute(text("RESET ROLE"))
     await session.execute(text("SET LOCAL search_path = public"))
 
-
-@asynccontextmanager
-async def user_session(schema_name: str, mode: Literal["ro", "rw"] = "ro",
-                       timeout_s: int | None = None) -> AsyncIterator[AsyncSession]:
-    """A session whose transaction runs as the user's role. Rolled back unless committed."""
-    async with AsyncSessionLocal() as session:
-        await set_user_scope(session, schema_name, mode, timeout_s)
-        try:
-            yield session
-        finally:
-            if session.in_transaction():
-                await session.rollback()
-
-
-async def get_isolated_session(schema_name: str) -> AsyncSession:
-    """Back-compat helper: a read-only scoped session; the caller must close it."""
-    session = AsyncSessionLocal()
-    try:
-        await set_user_scope(session, schema_name, "ro")
-        return session
-    except Exception:
-        await session.close()
-        raise

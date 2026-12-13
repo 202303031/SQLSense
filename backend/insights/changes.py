@@ -15,8 +15,9 @@ profile (backend/insights/profile.py). The report has:
               `sql_preview` (a write to send through /api/sql/preview, never run directly) or
               `fix_saved_query` (a deterministic rewrite for renamed columns)
 
-Queries are only ever run as the user's `_ro` role. A snapshot or staged relation is made
-readable to that role by a GRANT inside the same transaction, which is then rolled back.
+Queries are only ever run on the sandbox (backend/safety/sandbox.py), as the user's `_ro`
+role. Snapshots and staged uploads are readable by their owner's `_ro` role only (granted when
+they are created), so the rewritten query can read them and nothing of anyone else's.
 """
 from __future__ import annotations
 
@@ -34,10 +35,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.audit import log as audit
 from backend.core.config import cfg
 from backend.db.database import AsyncSessionLocal
-from backend.db.isolation import SNAPSHOT_SCHEMA, ro_role, set_user_scope
 from backend.db.models import AuditLog, SavedQuery, TableVersion, User
 from backend.insights.profile import NUMERIC, TEMPORAL
+from backend.safety import sandbox
 from backend.safety.classifier import classify
+from backend.safety.errors import TooBusy
 
 log = logging.getLogger(__name__)
 
@@ -305,45 +307,37 @@ def rename_columns(sql: str, renames: dict[str, str]) -> str:
 
 # ----------------------------------------------------------------------------- running queries
 
-async def _as_reader(s: AsyncSession, user: User, grants: list[Relation]) -> None:
-    """Make this transaction read-only as the user's _ro role, able to read `grants` too.
-    The GRANTs are rolled back with the transaction, so they never become visible elsewhere."""
-    for rel in grants:
-        if rel[0] == SNAPSHOT_SCHEMA:
-            await s.execute(text(f"GRANT SELECT ON {_rel_sql(rel)} TO {ro_role(user.schema_name)}"))
-    await s.execute(text("SET TRANSACTION READ ONLY"))
-    await set_user_scope(s, user.schema_name, "ro", timeout_s=int(_setting("compare_timeout_seconds", 5)))
-
-
 def _err(e: Exception) -> str:
     return str(getattr(e, "orig", None) or e).strip().splitlines()[0][:300]
 
 
+def _timeout() -> int:
+    return int(_setting("compare_timeout_seconds", 5))
+
+
 async def _explain(user: User, sql: str, rel: Relation) -> str | None:
-    async with AsyncSessionLocal() as s:
-        try:
-            await _as_reader(s, user, [rel])
+    try:
+        async with sandbox.ro_session(user.schema_name, _timeout()) as s:
             await s.execute(_text(f"EXPLAIN {sql}"))
-            return None
-        except Exception as e:  # noqa: BLE001 - the error is the result
-            return _err(e)
-        finally:
-            await s.rollback()
+        return None
+    except TooBusy:
+        raise
+    except Exception as e:  # noqa: BLE001 - the error is the result
+        return _err(e)
 
 
 async def _fingerprint(user: User, sql: str, rel: Relation) -> dict | None:
     """Row count and an order-independent checksum of the result."""
-    async with AsyncSessionLocal() as s:
-        try:
-            await _as_reader(s, user, [rel])
+    try:
+        async with sandbox.ro_session(user.schema_name, _timeout()) as s:
             row = (await s.execute(_text(
                 f"SELECT count(*) AS n, md5(coalesce(string_agg(md5(q::text), '' ORDER BY md5(q::text)), '')) AS h "
                 f"FROM ({sql}) AS q"))).one()
-            return {"rows": int(row.n), "checksum": row.h}
-        except Exception as e:  # noqa: BLE001
-            return {"error": _err(e)}
-        finally:
-            await s.rollback()
+        return {"rows": int(row.n), "checksum": row.h}
+    except TooBusy:
+        raise
+    except Exception as e:  # noqa: BLE001
+        return {"error": _err(e)}
 
 
 async def check_query(user: User, sql: str, table: str, old: Side | None, new: Side,

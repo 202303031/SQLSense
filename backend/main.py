@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,14 +10,38 @@ from sqlalchemy import text
 from backend.api import auth, datasources, history, insights, practice, query, sql
 from backend.core import llm
 from backend.core.config import DEV_JWT_SECRET, get_settings
-from backend.db.database import engine
+from backend.db.database import engine, sandbox_ro_engine, sandbox_rw_engine
 
 log = logging.getLogger("sqlsense")
 settings = get_settings()
 if settings.jwt_secret == DEV_JWT_SECRET:
     log.warning("JWT_SECRET is not set; using an insecure development secret")
 
-app = FastAPI(title="SQLSense API", version="2.0.0-dev")
+RUNTIME_SUPERUSER_WARNING = (
+    "DATABASE_URL logs in as a superuser (%s). User SQL still runs on the sandbox roles, but the "
+    "runtime can bypass the audit log's protections. Point DATABASE_URL at sqlsense_app and "
+    "MIGRATION_DATABASE_URL at the owner; see README, 'Database roles'.")
+
+
+async def runtime_role() -> tuple[str, bool]:
+    async with engine.connect() as conn:
+        row = (await conn.execute(text(
+            "SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user"))).one()
+    return row[0], bool(row[1])
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        name, is_super = await asyncio.wait_for(runtime_role(), timeout=5)
+        if is_super:
+            log.warning(RUNTIME_SUPERUSER_WARNING, name)
+    except Exception as e:  # the DB may be down at startup; /health reports it
+        log.warning("could not check the runtime database role: %s", e)
+    yield
+
+
+app = FastAPI(title="SQLSense API", version="2.0.0-dev", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
@@ -36,9 +61,19 @@ async def health(deep: bool = False):
         async with engine.connect() as conn:
             await asyncio.wait_for(conn.execute(text("SELECT 1")), timeout=5)
             rev = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar()
-        checks["db"] = {"ok": True, "migration": rev}
+        name, is_super = await runtime_role()
+        checks["db"] = {"ok": True, "migration": rev, "runtime_role": name, "runtime_superuser": is_super}
     except Exception as e:
         checks["db"] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+
+    checks["sandbox"] = {"ok": True}
+    for mode, eng in (("ro", sandbox_ro_engine), ("rw", sandbox_rw_engine)):
+        try:
+            async with eng.connect() as conn:
+                await asyncio.wait_for(conn.execute(text("SELECT 1")), timeout=5)
+            checks["sandbox"][mode] = "ok"
+        except Exception as e:
+            checks["sandbox"].update({"ok": False, mode: f"{type(e).__name__}: {str(e)[:200]}"})
 
     models = llm.available_models()
     checks["llm"] = {"ok": bool(models), "models": models}

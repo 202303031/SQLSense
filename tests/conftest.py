@@ -1,7 +1,9 @@
 """Test setup.
 
 Tests run against a dedicated database (TEST_DATABASE_URL, default `sqlsense_test` on the
-docker-compose Postgres). It is dropped and re-created, then migrated, once per session.
+docker-compose Postgres). TEST_DATABASE_URL must log in as a superuser: it drops, re-creates
+and migrates the database once per session. The app under test then connects the way it does
+in production: as `sqlsense_app` (runtime) and the two sandbox roles, same host and database.
 The LLM and embedder are replaced by deterministic fakes unless a test is marked `live`.
 """
 from __future__ import annotations
@@ -16,8 +18,29 @@ import pytest
 TEST_DB_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+psycopg://app_owner:changeme@localhost:5433/sqlsense_test"
 )
-os.environ["DATABASE_URL"] = TEST_DB_URL  # must happen before any backend import builds the engine
 os.environ.setdefault("JWT_SECRET", "test-secret-0123456789abcdef0123456789")
+
+
+def _as_role(role: str, password: str) -> str:
+    from sqlalchemy.engine import make_url
+
+    return make_url(TEST_DB_URL).set(username=role, password=password).render_as_string(hide_password=False)
+
+
+def _configure_urls() -> None:
+    """Must run before any backend import builds the engines. Set explicitly so a value in
+    .env can never point the tests at another database."""
+    from backend.core.config import (APP_ROLE, DEV_APP_PASSWORD, DEV_SANDBOX_PASSWORD, SANDBOX_RO_ROLE,
+                                     SANDBOX_RW_ROLE)
+
+    sandbox_pw = os.environ.get("SANDBOX_DB_PASSWORD") or DEV_SANDBOX_PASSWORD
+    os.environ["MIGRATION_DATABASE_URL"] = TEST_DB_URL
+    os.environ["DATABASE_URL"] = _as_role(APP_ROLE, os.environ.get("SQLSENSE_APP_PASSWORD") or DEV_APP_PASSWORD)
+    os.environ["SANDBOX_RO_URL"] = _as_role(SANDBOX_RO_ROLE, sandbox_pw)
+    os.environ["SANDBOX_RW_URL"] = _as_role(SANDBOX_RW_ROLE, sandbox_pw)
+
+
+_configure_urls()
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -89,6 +112,22 @@ def fake_llm(request, monkeypatch):
     monkeypatch.setattr(nodes, "embed", lambda _t: None)
     monkeypatch.setattr(describe, "embed", lambda _t: None)
     yield fake
+
+
+# ---------------------------------------------------------------- database helpers
+
+_admin_engine = None
+
+
+def admin_session():
+    """A session as the superuser of TEST_DATABASE_URL, for setting up states the app itself
+    is (deliberately) not allowed to create, and for checks only an admin can make."""
+    global _admin_engine
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    if _admin_engine is None:
+        _admin_engine = create_async_engine(TEST_DB_URL, pool_size=2)
+    return AsyncSession(_admin_engine, expire_on_commit=False)
 
 
 # ---------------------------------------------------------------- API helpers

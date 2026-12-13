@@ -1,21 +1,25 @@
 """The only path by which user or LLM SQL touches user data.
 
-read()     READ statements: read-only role, timeout, row limit.
-preview()  anything that mutates: dry-run inside a transaction that is rolled back, to count
-           affected rows; stores a ChangeRequest the user must confirm.
+read()     READ statements: on a sandbox connection as the user's read-only role, own tables
+           only, streamed with row/byte caps (backend/safety/sandbox.py).
+preview()  anything that mutates: dry-run on a sandbox connection as the user's read-write
+           role, rolled back, to count affected rows; stores a ChangeRequest to confirm.
 execute()  a confirmed ChangeRequest: snapshot -> run as the user's read-write role -> new
-           table version, all in one transaction (rolled back on any error).
+           table version, all in one transaction on the runtime connection (rolled back on
+           any error; see DECISIONS D27 for why this one path is not on the sandbox).
 undo()     restore the version a change superseded (only the newest change per table).
 """
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import sqlglot
 import sqlglot.expressions as exp
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,11 +27,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.audit import log as audit
 from backend.core.config import cfg
 from backend.db.database import AsyncSessionLocal
-from backend.db.isolation import reset_scope, set_user_scope, user_session
+from backend.db.isolation import reset_scope, rw_role, set_user_scope
 from backend.db.models import ChangeRequest, TableVersion, User
-from backend.safety import replace, versions
-from backend.safety.classifier import Classification, StatementClass, classify
+from backend.safety import replace, sandbox, versions
+from backend.safety.classifier import Classification, StatementClass, classify, referenced_tables
+from backend.safety.errors import Conflict, Forbidden, Gone, NotFound, SafetyError, TooBusy  # noqa: F401 (re-exported)
 from backend.safety.policy import DML_KINDS, decide
+from backend.safety.sandbox import user_sql  # noqa: F401 (re-exported)
+
+log = logging.getLogger("sqlsense.security")
 
 INVERSE_SQL_KINDS = {"create_index", "drop_index", "analyze"}
 CREATE_KINDS = {"create_table", "select_into"}
@@ -35,29 +43,8 @@ PREVIEW_TTL = timedelta(minutes=15)
 SAMPLE_ROWS = 10
 
 
-class SafetyError(Exception):
-    status_code = 400
-
-
-class Forbidden(SafetyError):
-    status_code = 403
-
-
-class NotFound(SafetyError):
-    status_code = 404
-
-
-class Conflict(SafetyError):
-    status_code = 409
-
-
-class Gone(SafetyError):
-    status_code = 410
-
-
-def user_sql(sql: str):
-    """text() for arbitrary SQL: escape ':' so SQLAlchemy doesn't read ':word' as a bind param."""
-    return text(sql.replace(":", "\\:"))
+class IdentityChanged(RuntimeError):
+    """A confirmed statement left the session as someone other than the user's _rw role."""
 
 
 def sql_hash(sql: str) -> str:
@@ -76,6 +63,7 @@ class ReadResult:
     truncated: bool
     duration_ms: int
     sql: str
+    truncated_reason: str | None = None
 
 
 @dataclass
@@ -100,32 +88,31 @@ async def read(user: User, sql: str, row_limit: int | None = None, ctx: dict | N
                 datasource_id=ctx.get("datasource_id"), original_nl_request=ctx.get("nl_request"),
                 generated_sql=ctx.get("generated_sql") or sql, statement_class=c.statement_class.value,
                 target_table=c.read_tables)
+    if c.statement_class == StatementClass.REJECTED:  # e.g. a function outside the allowlist: say which
+        await audit.record(**base, status="failed", error="; ".join(c.reasons)[:500])
+        raise SafetyError("; ".join(c.reasons))
     if c.statement_class != StatementClass.READ:
         await audit.record(**base, status="failed", error="Not a read-only query")
         raise SafetyError(f"Not a read-only query ({c.statement_class.value}): use preview + confirm")
     limit = row_limit or int(cfg("agent", "row_limit", default=1000))
     start = time.monotonic()
-    async with user_session(user.schema_name, "ro") as s:
-        try:
-            result = await s.execute(user_sql(c.sql))
-        except Exception as e:
-            await audit.record(**base, final_sql_executed=c.sql, status="failed", error=_err(e),
-                               duration_ms=int((time.monotonic() - start) * 1000))
-            raise SafetyError(_err(e)) from e
-        columns = list(result.keys())
-        rows = [list(r) for r in result.fetchmany(limit + 1)]
-    truncated = len(rows) > limit
-    rows = rows[:limit]
+    try:
+        out = await sandbox.run_read(user.schema_name, c.sql, limit, check=c)
+    except Exception as e:
+        await audit.record(**base, final_sql_executed=c.sql, status="failed", error=_err(e),
+                           duration_ms=int((time.monotonic() - start) * 1000))
+        if isinstance(e, SafetyError):
+            raise
+        raise SafetyError(_err(e)) from e
     ms = int((time.monotonic() - start) * 1000)
-    await audit.record(**base, final_sql_executed=c.sql, status="executed", rows_affected=len(rows), duration_ms=ms)
-    return ReadResult(columns, rows, len(rows), truncated, ms, c.sql)
+    await audit.record(**base, final_sql_executed=c.sql, status="executed", rows_affected=len(out.rows), duration_ms=ms)
+    return ReadResult(out.columns, out.rows, len(out.rows), out.truncated, ms, c.sql, out.truncated_reason)
 
 
 # ----------------------------------------------------------------------------- preview
 
 async def _owned_tables(s: AsyncSession, user: User) -> set[str]:
-    rows = await s.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = :s"), {"s": user.schema_name})
-    return {r[0] for r in rows}
+    return await sandbox.owned_tables(s, user.schema_name)
 
 
 async def _index_table(s: AsyncSession, schema: str, index: str) -> str | None:
@@ -143,7 +130,6 @@ def _inverse_sql(c: Classification, index_def: str | None) -> str | None:
 
 
 def sqlglot_index_name(sql: str) -> str | None:
-    import sqlglot
     node = sqlglot.parse_one(sql, read="postgres")
     return node.this.name if isinstance(node, exp.Create) and isinstance(node.this, exp.Index) else None
 
@@ -158,6 +144,8 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
 
     warnings = list(c.reasons)
     schema = user.schema_name
+    # Look-ups on the runtime connection, closed before the dry run: a transaction left open
+    # here would hold locks the dry run (another connection) then waits for.
     async with AsyncSessionLocal() as s:
         owned = await _owned_tables(s, user)
         index_def = None
@@ -178,26 +166,32 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
                 raise NotFound(f"Table {t} not found")
 
         table_rows = {t: (await versions.table_state(s, schema, t)).row_count for t in targets if t in owned}
+        await s.rollback()
 
-        sample = None
-        if c.kind in ("update", "delete") and c.where_sql and targets:
-            await set_user_scope(s, schema, "ro")
-            try:
-                r = await s.execute(user_sql(f'SELECT * FROM "{targets[0]}" WHERE {c.where_sql} LIMIT {SAMPLE_ROWS}'))
-                sample = {"columns": list(r.keys()), "rows": [list(x) for x in r.fetchall()]}
-            except Exception:
-                sample = None
-            await s.rollback()
+    # Every other table the statement names must be the user's own too.
+    not_tables = set(c.target_tables) if c.kind in CREATE_KINDS | {"drop_index"} else set()
+    sandbox.assert_own_tables(set(referenced_tables(sqlglot.parse_one(c.sql, read="postgres"))) - not_tables, owned)
 
-        # Dry run: execute for real as the user's read-write role, then roll back.
-        await set_user_scope(s, schema, "rw")
+    sample = None
+    if c.kind in ("update", "delete") and c.where_sql and targets:
         try:
-            result = await s.execute(user_sql(c.sql))
+            async with sandbox.ro_session(schema) as ss:
+                r = await ss.execute(user_sql(f'SELECT * FROM "{targets[0]}" WHERE {c.where_sql} LIMIT {SAMPLE_ROWS}'))
+                sample = {"columns": list(r.keys()), "rows": [list(x) for x in r.fetchall()]}
+        except TooBusy:
+            raise
+        except Exception:
+            sample = None
+
+    # Dry run: execute for real as the user's read-write role on a sandbox connection, roll back.
+    try:
+        async with sandbox.dryrun_session(schema) as ds:
+            result = await ds.execute(user_sql(c.sql))
             affected = max(int(result.rowcount or 0), 0)
-        except Exception as e:
-            raise SafetyError(f"Dry run failed: {_err(e)}") from e
-        finally:
-            await s.rollback()
+    except SafetyError:
+        raise
+    except Exception as e:
+        raise SafetyError(f"Dry run failed: {_err(e)}") from e
 
     if c.kind in ("drop_table", "truncate"):
         affected = sum(table_rows.values())
@@ -322,9 +316,11 @@ async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | N
             if cr.kind == replace.KIND:
                 rows = await replace.apply(s, schema, cr)
             else:
+                login = (await s.execute(text("SELECT session_user"))).scalar()
                 await set_user_scope(s, schema, "rw", timeout_s=int(cfg("safety", "write_timeout_seconds", default=60)))
                 result = await s.execute(user_sql(cr.sql))
                 rows = max(int(result.rowcount or 0), 0)
+                await _assert_identity(s, user, cr, expected=(rw_role(schema), login))
                 await reset_scope(s)
 
             new_ids = []
@@ -360,6 +356,16 @@ async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | N
                                    duration_ms=int((time.monotonic() - start) * 1000))
                 await s2.commit()
             raise SafetyError(f"Execution failed and was rolled back: {msg}") from e
+
+
+async def _assert_identity(s: AsyncSession, user: User, cr: ChangeRequest, expected: tuple[str, str]) -> None:
+    """The statement must not have changed who the session is. Anything that does (it would
+    have to slip past the function allowlist and the revoked set_config) aborts the change."""
+    got = tuple((await s.execute(text("SELECT current_user, session_user"))).one())
+    if got != expected:
+        log.error("security: confirmed change %s of user %s ended as %s, expected %s; rolled back",
+                  cr.id, user.id, got, expected)
+        raise IdentityChanged("security check failed: the statement changed the session's role")
 
 
 # ----------------------------------------------------------------------------- undo

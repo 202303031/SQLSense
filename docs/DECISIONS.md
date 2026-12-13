@@ -126,6 +126,9 @@ relation it needs; the grant is rolled back with the transaction and is never vi
 other session. `_ro` roles get USAGE (name lookup only) on the snapshot schema. Results are
 compared by row count plus an order-independent md5 of the rows. Rejected: running the
 comparison as the app owner (it can read every user's schema).
+*Superseded in part by D24:* the comparison now runs on the sandbox connection, and snapshots
+and staged uploads carry a durable `GRANT SELECT` to their owner's `_ro` role instead of a
+per-transaction grant (the sandbox role could not grant, and must not be able to).
 
 ### D21. Re-upload is a change request like any other write
 `POST /api/datasources/{id}/reupload` loads the CSV into a staging table in
@@ -145,3 +148,80 @@ A report on a staged re-upload or an old version is a "what if"; only a report w
 is the live table updates `saved_queries.last_status` (`ok` / `changed` / `broken`).
 Recent queries are taken from the user's own audit log (through the RLS reader), deduplicated,
 newest 20 that read the table.
+
+### D23. Login roles: the runtime is not a superuser
+The API used to connect as `app_owner`, a superuser, and confine user SQL with `SET LOCAL ROLE`
+plus a classifier. One classifier miss that reset the role would have landed in a superuser
+session: every user's data, the audit log (a superuser can disable its triggers), files and
+`COPY ... PROGRAM`. Now there are three login roles (migration `d1e2f3a4b5c6`):
+`sqlsense_app` (runtime: NOSUPERUSER, NOBYPASSRLS, CREATEROLE for the per-user roles, DML on the
+app tables, only INSERT/SELECT on `audit_log`, owner of user schemas and snapshots),
+`sqlsense_sandbox_ro` and `sqlsense_sandbox_rw` (D24). The superuser is only used by Alembic
+(`MIGRATION_DATABASE_URL`). The runtime is ADMIN on the per-user roles it creates and has
+INHERIT + SET on `_rw` (snapshots, restores, uploads need the owner's privileges), nothing
+usable on `_ro`. RLS tables get a policy for the runtime (it is not their owner any more).
+`set_config()` is revoked from PUBLIC (granted back to the runtime and the history reader), so
+no statement can reset its role through it, whatever the classifier says. Temporary tables are
+revoked from PUBLIC. Roles and memberships are cluster-wide, so the downgrade revokes this
+database's grants and leaves the roles (and the runtime's membership in the shared history
+reader) in place; an existing role keeps its password unless `SQLSENSE_APP_PASSWORD` /
+`SANDBOX_DB_PASSWORD` is set, so migrating one database cannot lock another out. Needs
+PostgreSQL 16+ (`GRANT ... WITH INHERIT/SET`). Rejected: per-user login roles (a connection
+pool per user); keeping a superuser runtime with more classifier rules (one layer, fails open).
+The app still starts with a superuser `DATABASE_URL`, but warns and `/health` reports
+`runtime_superuser`, so existing installs keep working until they switch.
+
+### D24. Sandbox connections and limits the database enforces
+Every read of user or LLM SQL (direct reads, agent EXPLAIN and execute, datasource preview,
+change-report comparisons, preview samples) runs on a `sqlsense_sandbox_ro` connection, and
+every preview dry run on `sqlsense_sandbox_rw`; `backend/safety/sandbox.py` is the only way in.
+The sandbox roles have no privileges of their own and only SET (not INHERIT) membership in the
+users' `_ro` / `_rw` roles, so leaving the user's role yields a role that can read nothing.
+Role-level settings in this database: `default_transaction_read_only` (ro), `statement_timeout`
+60 s (transactions ask for less, capped at it), `lock_timeout` 5 s,
+`idle_in_transaction_session_timeout` 60 s, `temp_file_limit` 1 GB (superuser-only, so user SQL
+cannot raise it), `work_mem` 64 MB, `CONNECTION LIMIT` 20. Each user may hold at most
+`sandbox.max_concurrent_per_user` (2) sandbox transactions per API process; more get 429 (an NL
+query gets an SSE error with stage `busy`, since its stream has already started). Residual
+risk, accepted: one sandbox login serves all users, so a session that could run `SET ROLE`
+could switch to another user's role. User SQL cannot: it is a single statement, SET is
+rejected, `set_config` is revoked, and function calls are allowlisted (D25).
+
+### D25. Allowlists replace the function blocklist
+Probing showed the blocklist missed `pg_ls_waldir()`, `lo_get()`, `pg_file_write()`,
+`pg_stat_get_activity()` and `txid_current()`, and catalog views were readable (other users'
+table names via `pg_tables`). Now: functions sqlglot does not model (`exp.Anonymous`) must be on
+`ALLOWED_FUNCTIONS` (string, math, date/time, aggregate, window, conditional, JSON, array,
+formatting, `generate_series`, text search, ranges); modelled ones are refused if their class is
+on a small deny set or they render to a `pg_*`, `lo_*`, `dblink*`, `txid_*`, `*_to_xml`,
+`set_config`, `current_setting` or sequence function. Schema-qualified calls are judged by their
+base name and allowed only for `pg_catalog`; casts to `reg*` types are refused (they reveal
+whether another user's table exists). `safety.extra_allowed_functions` extends the list.
+Tables: every relation a statement names (scope-aware: a CTE body does not see itself unless
+RECURSIVE, so `WITH pg_tables AS (SELECT * FROM pg_tables)` still reads the catalog and is
+refused) must be one of the user's own tables, and never a `pg_` name. Applies to reads,
+previews and the agent. Rejection messages name the function or table. Rejected: revoking
+catalog access from PUBLIC (breaks drivers and tools for little gain over the table allowlist).
+
+### D26. Results are streamed and capped while reading
+`executor.read` used `fetchmany()` on a client-side cursor (the driver had already materialised
+the whole result) and the agent used `fetchall()`. Now every read goes through a server-side
+cursor and stops at `row_limit + 1` rows or `sandbox.max_result_bytes` (20 MB, counted as
+received); closing the cursor stops Postgres, so `SELECT generate_series(1, 1e9)` returns 1000
+rows at once. Text cells longer than `sandbox.max_cell_chars` (10,000) are cut. Responses carry
+`truncated` and `truncated_reason` (`row_limit` / `max_result_bytes` / `max_cell_chars`). The
+agent's execute uses the same path, so UNION and CTE queries (which get no LIMIT added) are
+capped too. Residual: a single huge value still reaches the driver whole before it is cut
+(bounded by Postgres's 1 GB value limit and the statement timeout).
+
+### D27. Confirmed writes stay on the runtime connection
+A confirmed change, its snapshot, its new version and its audit row must commit atomically
+(D17). Running the statement on a sandbox connection would split that across two transactions,
+and two-phase commit needs `max_prepared_transactions`, off by default. So `executor.execute`
+(and undo) still run on the runtime connection with `SET LOCAL ROLE u_<id>_rw`. That path only
+ever runs SQL that passed the allowlisted classifier, the table allowlist and a sandbox dry run,
+and that the user confirmed; its text is re-classified and hash-checked before it runs. After
+the statement it checks `current_user` / `session_user` are still the user's `_rw` role and
+the runtime login, otherwise it rolls everything back and logs a security event. Residual
+risk, accepted and documented: a statement that escaped all of that would run with the
+runtime's privileges (all users' data, but no superuser, no audit-log tampering, no files).

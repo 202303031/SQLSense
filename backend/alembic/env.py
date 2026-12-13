@@ -21,8 +21,8 @@ from backend.db.models import Base
 # access to the values within the .ini file in use.
 config = context.config
 
-# Overwrite sqlalchemy.url with env var if it exists
-config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))
+# Migrations run as the owner (MIGRATION_DATABASE_URL, falling back to DATABASE_URL), never as the runtime role
+config.set_main_option("sqlalchemy.url", get_settings().migration_url.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

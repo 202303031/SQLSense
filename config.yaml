@@ -34,6 +34,18 @@ safety:
   snapshot_max_rows: 2000000    # larger tables can still be changed, but without undo
   snapshot_keep_versions: 20
   snapshot_max_age_days: 30
+  # Functions user SQL may call beyond the built-in allowlist (backend/safety/classifier.py).
+  extra_allowed_functions: []
+
+sandbox:
+  # Every read of user SQL runs as sqlsense_sandbox_ro, every preview dry run as sqlsense_sandbox_rw
+  # (backend/safety/sandbox.py). Hard limits (60 s statement timeout, 1 GB temp files, 5 s lock
+  # wait, 20 connections) are set on those roles by migration d1e2f3a4b5c6.
+  max_result_bytes: 20971520    # stop reading a result after ~20 MB (as received)
+  max_cell_chars: 10000         # longer text values are cut in the response
+  max_concurrent_per_user: 2    # more at once: HTTP 429
+  pool_size: 5                  # per sandbox role, per API process
+  max_overflow: 5
 
 insights:
   # Change reports (backend/insights/changes.py)

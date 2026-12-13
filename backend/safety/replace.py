@@ -79,6 +79,8 @@ async def preview_replace(user: User, datasource_id: str, table: str, fileobj: B
     result = await ingest_csv(fileobj, stage, SNAPSHOT_SCHEMA, engine)  # raises IngestError
     try:
         async with AsyncSessionLocal() as s:
+            await versions.grant_owner_read(s, schema, stage)  # the report reads it on the sandbox
+            await s.commit()
             staged = await versions.table_state(s, SNAPSHOT_SCHEMA, stage)
             profile = await versions.safe_profile(s, versions.qualified(SNAPSHOT_SCHEMA, stage), staged.columns)
             await s.rollback()

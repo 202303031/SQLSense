@@ -1,7 +1,9 @@
 """Table versions and snapshots (the before-images behind undo).
 
-All functions run as the app owner (outside SET ROLE), in the caller's transaction, so a
-snapshot and the change it protects commit or roll back together.
+All functions run as the runtime role (`sqlsense_app`, outside SET ROLE), in the caller's
+transaction, so a snapshot and the change it protects commit or roll back together. Snapshots
+are owned by the runtime role and readable only by their owner's `_ro` role (change reports
+compare against them on the sandbox); user SQL cannot name them (qualified names are rejected).
 
 Retention: for each table, snapshots of the newest `safety.snapshot_keep_versions` superseded
 versions (default 20) are kept, and none older than `safety.snapshot_max_age_days` (default 30).
@@ -139,11 +141,18 @@ async def snapshot(session: AsyncSession, schema: str, version: TableVersion) ->
         return False
     name = f"s_{uuid.UUID(version.id).hex}"
     await session.execute(text(f'CREATE TABLE {SNAPSHOT_SCHEMA}."{name}" AS TABLE {_q(schema, version.table_name)}'))
+    await grant_owner_read(session, schema, name)
     version.snapshot_table = name
     version.index_defs = state.index_defs
     version.columns = state.columns
     await session.flush()
     return True
+
+
+async def grant_owner_read(session: AsyncSession, schema: str, snapshot_table: str) -> None:
+    """Let the owner's read-only role (and so the sandbox, on their behalf) read a snapshot or
+    staged upload. No other role gets any privilege on it."""
+    await session.execute(text(f"GRANT SELECT ON {_q(SNAPSHOT_SCHEMA, snapshot_table)} TO {ro_role(schema)}"))
 
 
 async def restore(session: AsyncSession, schema: str, source: TableVersion) -> None:

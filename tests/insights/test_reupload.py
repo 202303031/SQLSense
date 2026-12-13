@@ -2,7 +2,7 @@
 from sqlalchemy import text
 
 from backend.db.database import AsyncSessionLocal
-from tests.conftest import register, rows_of, run_sql, upload_csv
+from tests.conftest import admin_session, register, rows_of, run_sql, upload_csv
 
 CSV = b"id,name,salary\n1,ann,100\n2,bob,200\n3,cy,300\n4,dee,400\n"
 
@@ -168,14 +168,21 @@ async def test_reports_and_reuploads_are_private(client):
     out = (await reupload(client, a, ds, CSV)).json()
     assert (await confirm(client, b, out["change_request"]["id"])).status_code == 404
 
-    # The temporary grant used to compare against the staged copy did not outlive its transaction.
-    async with AsyncSessionLocal() as s:
-        schema = (await s.execute(text(
+    # The staged copy and the snapshots are readable by their owner's read-only role and nobody else's.
+    async with admin_session() as s:
+        stage = out["change_request"]["preview"]["staged_table"]
+        grantees = set((await s.execute(text(
+            "SELECT grantee FROM information_schema.role_table_grants WHERE table_schema = 'sqlsense_snapshots' "
+            "AND table_name = :t AND privilege_type = 'SELECT'"), {"t": stage})).scalars())
+        owner = (await s.execute(text(
             "SELECT schema_name FROM users u JOIN datasources d ON d.user_id = u.id WHERE d.id = :d"), {"d": ds})).scalar()
-        grantees = (await s.execute(text(
+        b_id = (await client.get("/api/auth/me", headers=b)).json()["user"]["id"]
+        other = (await s.execute(text("SELECT schema_name FROM users WHERE id = :u"), {"u": b_id})).scalar()
+        b_grants = (await s.execute(text(
             "SELECT count(*) FROM information_schema.role_table_grants WHERE table_schema = 'sqlsense_snapshots' "
-            "AND grantee = :r"), {"r": f"{schema}_ro"})).scalar()
-    assert grantees == 0
+            "AND grantee = :r"), {"r": f"{other}_ro"})).scalar()
+    assert f"{owner}_ro" in grantees and not any(g.startswith("u_") and g != f"{owner}_ro" for g in grantees)
+    assert b_grants == 0
 
 
 async def test_saved_query_crud_and_validation(client):

@@ -9,11 +9,12 @@ from backend.agent.state import AgentState
 from backend.core.config import cfg
 from backend.core.llm import acompletion, text_of, tokens_of
 from backend.db.database import AsyncSessionLocal
-from backend.db.isolation import get_isolated_session
 from backend.db.models import TableEmbedding
 from backend.ingest.describe import embed
+from backend.safety import sandbox
 from backend.safety.classifier import StatementClass, classify
-from backend.safety.executor import user_sql
+from backend.safety.errors import TooBusy
+from backend.safety.sandbox import user_sql
 
 MAX_ROWS_CONTEXT = 5
 
@@ -118,16 +119,17 @@ async def validate(state: AgentState) -> dict:
             parsed = parsed.limit(int(cfg("agent", "row_limit", default=1000)))
         validated_sql = parsed.sql(dialect="postgres")
 
-        session = await get_isolated_session(state["schema_name"])
-        try:
-            await session.execute(user_sql(f"EXPLAIN {validated_sql}"))
-        except Exception as db_err:
-            raise ValueError(f"Database validation failed: {getattr(db_err, 'orig', db_err)}")
-        finally:
-            await session.close()
+        async with sandbox.ro_session(state["schema_name"]) as session:
+            await sandbox.check_tables(session, state["schema_name"], verdict)  # own tables only
+            try:
+                await session.execute(user_sql(f"EXPLAIN {validated_sql}"))
+            except Exception as db_err:
+                raise ValueError(f"Database validation failed: {getattr(db_err, 'orig', db_err)}")
 
         return {"validated_sql": validated_sql, "validation_error": None,
                 "timings_ms": state.get("timings_ms", {}) | {"validate": _ms(start)}}
+    except TooBusy:
+        raise  # not the query's fault: no point asking the model to repair it
     except Exception as e:
         return {"validation_error": str(e), "last_error_stage": "validate",
                 "timings_ms": state.get("timings_ms", {}) | {"validate": _ms(start)}}
@@ -135,18 +137,18 @@ async def validate(state: AgentState) -> dict:
 
 async def execute(state: AgentState) -> dict:
     start = time.time()
-    session = await get_isolated_session(state["schema_name"])
     try:
-        result = await session.execute(user_sql(state["validated_sql"]))
-        columns = list(result.keys())
-        rows = [list(r) for r in result.fetchall()]
-        return {"columns": columns, "rows": rows, "row_count": len(rows), "db_error": None,
+        # Streamed with the row and byte caps, whatever the query's shape (UNION, CTE, ...).
+        out = await sandbox.run_read(state["schema_name"], state["validated_sql"],
+                                     int(cfg("agent", "row_limit", default=1000)))
+        return {"columns": out.columns, "rows": out.rows, "row_count": len(out.rows), "db_error": None,
+                "truncated": out.truncated, "truncated_reason": out.truncated_reason,
                 "timings_ms": state.get("timings_ms", {}) | {"execute": _ms(start)}}
+    except TooBusy:
+        raise
     except Exception as e:
         return {"db_error": str(getattr(e, "orig", e)), "last_error_stage": "execute",
                 "timings_ms": state.get("timings_ms", {}) | {"execute": _ms(start)}}
-    finally:
-        await session.close()
 
 
 async def repair(state: AgentState) -> dict:

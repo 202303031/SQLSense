@@ -10,10 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.config import cfg
 from ..db.database import engine, get_db
-from ..db.isolation import SNAPSHOT_SCHEMA, adopt_table, get_isolated_session
+from ..db.isolation import SNAPSHOT_SCHEMA, adopt_table
 from ..db.models import Datasource, TableEmbedding, TableVersion, User
 from ..audit import log as audit
-from ..safety import executor, replace, versions
+from ..safety import executor, replace, sandbox, versions
 from ..ingest.csv_loader import IngestError, assert_identifier, ingest_csv, unique_table_name
 from ..ingest.describe import describe_table
 from .deps import get_current_user
@@ -170,12 +170,11 @@ async def preview(
     ds = await _owned_datasource(db, datasource_id, current_user)
     if table not in await _tables_of(db, ds.id):
         raise HTTPException(status_code=404, detail="Table not found")
-    session = await get_isolated_session(current_user.schema_name)
     try:
-        result = await session.execute(text(f'SELECT * FROM "{assert_identifier(table)}" LIMIT :n'), {"n": limit})
-        return PreviewResponse(columns=list(result.keys()), rows=[list(r) for r in result.fetchall()])
-    finally:
-        await session.close()
+        out = await sandbox.run_read(current_user.schema_name, f'SELECT * FROM "{assert_identifier(table)}" LIMIT {limit}', limit)
+    except executor.SafetyError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    return PreviewResponse(columns=out.columns, rows=out.rows)
 
 
 @router.get("/{datasource_id}/versions")

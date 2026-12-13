@@ -121,29 +121,39 @@ Log every repair attempt.
 
 | Role | Purpose | Privileges |
 |------|---------|------------|
-| `app_owner` | Migrations, schema creation | Superuser on `sqlsense` DB |
-| `app_runtime` | Application queries | CONNECT, USAGE on user schemas |
-| `app_readonly` | Agent-issued queries | USAGE on one schema, SELECT only |
+| owner (`app_owner`) | Migrations only (`MIGRATION_DATABASE_URL`) | Superuser; owns app tables and `audit_log` |
+| `sqlsense_app` | API runtime (`DATABASE_URL`) | DML on app tables, INSERT/SELECT on `audit_log`, CREATEROLE, CREATE on the DB; not a superuser |
+| `sqlsense_sandbox_ro` | Every read of user/LLM SQL | No privileges of its own; SET-only membership in each `u_<id>_ro`; read-only by default |
+| `sqlsense_sandbox_rw` | Preview dry runs (rolled back) | No privileges of its own; SET-only membership in each `u_<id>_rw` |
+| `u_<id>_ro` / `u_<id>_rw` | Per-user (NOLOGIN) | SELECT / ownership on the user's schema only |
+
+Role-level limits on both sandbox roles: `statement_timeout` 60 s, `lock_timeout` 5 s,
+`idle_in_transaction_session_timeout` 60 s, `temp_file_limit` 1 GB, `work_mem` 64 MB,
+`CONNECTION LIMIT` 20. `set_config()` is revoked from PUBLIC, so a statement cannot reset its role.
 
 ### Per-user schema
 
-On user registration:
-1. Create Postgres schema `u_{user_id}`
-2. Grant `USAGE` on `u_{user_id}` to `app_readonly`
-3. Grant `SELECT` on all tables in `u_{user_id}` to `app_readonly`
-4. Record `schema_name = u_{user_id}` on the user row
+On user registration (`backend/db/isolation.py: provision_sql`):
+1. Create Postgres schema `u_<id>` and roles `u_<id>_ro`, `u_<id>_rw`
+2. Give `sqlsense_app` ADMIN on both (INHERIT + SET on `_rw` only); give the sandbox roles SET on theirs
+3. `_ro` gets USAGE + SELECT, `_rw` owns the tables
+4. Record `schema_name = u_<id>` on the user row
 
 ### Query session
 
-Every agent-issued query runs through a per-request session:
+Every read of user SQL goes through `backend/safety/sandbox.py` on a sandbox connection:
 ```sql
-SET LOCAL role = 'app_readonly';
-SET LOCAL search_path = 'u_{user_id}';
-SET LOCAL statement_timeout = '10s';
+SET TRANSACTION READ ONLY;
+SET LOCAL ROLE u_<id>_ro;
+SET LOCAL search_path = u_<id>;
+SET LOCAL statement_timeout = '10s';   -- capped at the role's 60 s
+SET LOCAL work_mem = '64MB';
 ```
-
-No cross-schema grants exist. Even if application code has a bug, the Postgres role
-cannot access another user's schema.
+Before running, every table the statement names must be one of the user's own (catalog views
+such as `pg_tables` are rejected). Results are read through a server-side cursor and stop at the
+row limit or `sandbox.max_result_bytes`. Confirmed writes are the one exception: they run on the
+runtime connection as `u_<id>_rw` so the change, its snapshot and its audit row commit together
+(DECISIONS D27).
 
 ---
 

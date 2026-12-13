@@ -8,7 +8,7 @@ from sqlalchemy import select, text
 from backend.audit import log as audit
 from backend.db.database import AsyncSessionLocal
 from backend.db.models import AuditLog
-from tests.conftest import ask, make_admin, register, run_sql, upload_csv
+from tests.conftest import admin_session, ask, make_admin, register, run_sql, upload_csv
 
 CSV = b"id,name,salary\n1,ann,100\n2,bob,200\n3,cy,300\n"
 
@@ -82,8 +82,20 @@ async def test_log_is_append_only_in_the_database(client):
     h, ds = await user_with_data(client)
     await run_sql(client, h, "SELECT 1", ds)
     for stmt in ["UPDATE audit_log SET status = 'x'", "DELETE FROM audit_log", "TRUNCATE audit_log"]:
-        async with AsyncSessionLocal() as s:
+        # Even the owner (a superuser) is stopped by the triggers...
+        async with admin_session() as s:
             with pytest.raises(Exception, match="append-only"):
+                await s.execute(text(stmt))
+            await s.rollback()
+        # ...and the runtime role is not even allowed to try.
+        async with AsyncSessionLocal() as s:
+            with pytest.raises(Exception, match="permission denied"):
+                await s.execute(text(stmt))
+            await s.rollback()
+    for stmt in ["ALTER TABLE audit_log DISABLE TRIGGER ALL", "ALTER TABLE audit_log DISABLE TRIGGER audit_log_no_update",
+                 "DROP TABLE audit_log"]:
+        async with AsyncSessionLocal() as s:
+            with pytest.raises(Exception, match="must be owner|permission denied"):
                 await s.execute(text(stmt))
             await s.rollback()
 

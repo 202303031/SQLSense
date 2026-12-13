@@ -19,18 +19,38 @@ isolated Postgres schema enforced at the database level.
 
 ### Data isolation model
 
-- One Postgres role `app_owner` for migrations, one role `app_runtime` for the
-  application, one role `app_readonly` for agent-issued queries.
-- On registration, Postgres schema `u_{user_id}` is created.
+- On registration, Postgres schema `u_{user_id}` is created with two NOLOGIN roles:
+  `u_{user_id}_ro` (SELECT) and `u_{user_id}_rw` (owns the tables). No role has any privilege
+  on another user's schema, so isolation holds even if application code has a bug.
 - All CSV uploads create tables inside that schema only.
-- Every agent-issued query runs in a per-request session that executes:
-  ```sql
-  SET LOCAL role = 'app_readonly';
-  SET LOCAL search_path = 'u_{user_id}';
-  SET LOCAL statement_timeout = '10s';
-  ```
-- `app_readonly` has `USAGE` on that one schema and `SELECT` only. No cross-schema
-  grants exist, so isolation holds even if application code has a bug.
+- User and LLM SQL never runs on the app's own connection. Reads run on the
+  `sqlsense_sandbox_ro` login role and preview dry runs on `sqlsense_sandbox_rw`; inside the
+  transaction they switch to the user's role (`backend/safety/sandbox.py`). Leaving that role
+  lands in a role that can read nothing. The database caps timeouts, temp files and memory for
+  those roles; results are streamed with row and byte caps.
+- Only allowlisted functions may be called, and only the user's own tables may be named.
+
+### Database roles
+
+| Login role | Used by | Can |
+|---|---|---|
+| owner (e.g. `app_owner`, superuser) | `make migrate` via `MIGRATION_DATABASE_URL` | everything; owns the app tables and the audit log |
+| `sqlsense_app` | the API (`DATABASE_URL`) | DML on app tables, INSERT/SELECT on `audit_log`, create user schemas and roles; **not** a superuser |
+| `sqlsense_sandbox_ro` | every read of user SQL | nothing itself; may switch to a user's `_ro` role; read-only, 60 s / 1 GB temp limits |
+| `sqlsense_sandbox_rw` | preview dry runs (rolled back) | nothing itself; may switch to a user's `_rw` role |
+
+Migration `d1e2f3a4b5c6` (PostgreSQL 16+) creates the three roles with the passwords in
+`SQLSENSE_APP_PASSWORD` and `SANDBOX_DB_PASSWORD` (development defaults if unset). The sandbox
+URLs are derived from `DATABASE_URL`, so normally you only set:
+
+```bash
+MIGRATION_DATABASE_URL=postgresql+psycopg://app_owner:changeme@localhost:5433/sqlsense
+DATABASE_URL=postgresql+psycopg://sqlsense_app:<SQLSENSE_APP_PASSWORD>@localhost:5433/sqlsense
+```
+
+An existing `.env` whose `DATABASE_URL` is still the owner keeps working after `make migrate`,
+but the API logs a warning and `/health` shows `runtime_superuser: true` until you switch it.
+See `docs/DECISIONS.md` D23–D27.
 
 ## Agent graph
 
@@ -147,12 +167,20 @@ sqlsense/
 | `embedding.model` | `all-MiniLM-L6-v2` | sentence-transformers model |
 | `ingest.max_file_size_mb` | `50` | CSV upload size cap |
 | `ingest.max_columns` | `200` | CSV column cap |
+| `safety.extra_allowed_functions` | `[]` | Functions user SQL may call beyond the built-in allowlist |
+| `sandbox.max_result_bytes` | `20971520` | Stop reading a result after ~20 MB |
+| `sandbox.max_cell_chars` | `10000` | Longer text values are cut in responses |
+| `sandbox.max_concurrent_per_user` | `2` | More concurrent queries per user get HTTP 429 |
 
 ## Environment variables (`.env`)
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `DATABASE_URL` | Yes | Postgres connection string |
+| `DATABASE_URL` | Yes | API runtime connection; should log in as `sqlsense_app` |
+| `MIGRATION_DATABASE_URL` | No | Superuser/owner connection for migrations (default: `DATABASE_URL`) |
+| `SQLSENSE_APP_PASSWORD` | No | Password the migration gives `sqlsense_app` (dev default if unset) |
+| `SANDBOX_DB_PASSWORD` | No | Password the migration gives both sandbox roles (dev default if unset) |
+| `SANDBOX_RO_URL`, `SANDBOX_RW_URL` | No | Override the sandbox connections (default: derived from `DATABASE_URL`) |
 | `JWT_SECRET` | Yes | Secret for JWT signing |
 | `GOOGLE_API_KEY` | Yes | Google AI Studio API key |
 | `GROQ_API_KEY` | No | Groq API key |

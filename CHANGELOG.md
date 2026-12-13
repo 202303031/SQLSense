@@ -2,6 +2,25 @@
 
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
+### Security (sandbox SQL execution)
+- Migration `d1e2f3a4b5c6` (PostgreSQL 16+, run as a superuser) creates login roles `sqlsense_app` (API runtime, not a superuser), `sqlsense_sandbox_ro` and `sqlsense_sandbox_rw`, with grants, RLS policies and database-enforced limits (D23, D24).
+- Every read of user or LLM SQL now runs on the read-only sandbox role: `/api/sql/run`, the agent's validate and execute steps, datasource preview, change-report comparisons and preview samples. Preview dry runs run on the read-write sandbox role and are always rolled back.
+- `set_config()` is revoked from PUBLIC and temporary tables from PUBLIC in the app database.
+- Functions in user SQL are checked against an allowlist instead of a blocklist (`safety.extra_allowed_functions` extends it); casts to `reg*` types and schema-qualified calls outside `pg_catalog` are rejected (D25).
+- Statements may only name the user's own tables: catalog views such as `pg_tables`, `pg_user`, `pg_stat_activity` are rejected (D25).
+- Results are streamed through a server-side cursor and capped by rows and bytes; long text cells are cut. Responses include `truncated_reason` (D26).
+- At most 2 concurrent sandbox queries per user (`sandbox.max_concurrent_per_user`); more get HTTP 429.
+- Confirmed writes check after the statement that the session's identity did not change, otherwise the change is rolled back and a security event is logged (D27).
+- `/health` reports `runtime_role`, `runtime_superuser` and sandbox connectivity; the API logs a warning at startup if it runs as a superuser.
+
+### Changed (sandbox SQL execution)
+- New settings: `MIGRATION_DATABASE_URL` (Alembic), `SQLSENSE_APP_PASSWORD`, `SANDBOX_DB_PASSWORD`, optional `SANDBOX_RO_URL` / `SANDBOX_RW_URL`; new `sandbox` section in `config.yaml`. `.env.example` now runs the API as `sqlsense_app`.
+- **Upgrading an existing install:** set `MIGRATION_DATABASE_URL` to the current (owner) URL, run `make migrate`, then point `DATABASE_URL` at `sqlsense_app` (password `SQLSENSE_APP_PASSWORD`, or the development default). Until then the app keeps working as before but warns that it runs as a superuser.
+- Snapshots and staged re-uploads are owned by `sqlsense_app` and readable by their owner's read-only role (replaces the per-transaction grant of D20). User schemas are owned by `sqlsense_app`.
+- `backend.db.isolation.user_session` / `get_isolated_session` were removed; use `backend.safety.sandbox`.
+- Reading with a rejected statement now returns the rejection reason (e.g. "Function(s) not allowed: set_config") instead of a generic message.
+- Tests run the app as `sqlsense_app` and the sandbox roles; `TEST_DATABASE_URL` must be a superuser URL. `evals/run_eval.py` provisions eval schemas with `provision_sql`.
+
 ### Added (Phase 4: change intelligence)
 - Every table version stores a profile (null rates, distinct counts, uniqueness, min/max/mean, duplicate rows) and a 0–100 data quality score (migration `c4e8f1a2b3d5`).
 - `POST /api/datasources/{id}/reupload`: stages a new CSV and returns a "what changed" report plus a `replace_table` change request; confirm/reject/undo through `/api/sql/changes/{id}/…`.

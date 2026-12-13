@@ -11,22 +11,15 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.agent.graph import graph
 from backend.db.database import AsyncSessionLocal
+from backend.db.isolation import provision_user_schema
 from sqlalchemy import text
 
 async def setup_mock_db(problems):
     async with AsyncSessionLocal() as db:
         for p in problems:
             schema_name = f"eval_{p['id']}"
-            await db.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema_name}"))
-            
-            # Setup role
-            role_name = f"{schema_name}_ro"
-            role_exists = await db.execute(text(f"SELECT 1 FROM pg_roles WHERE rolname='{role_name}'"))
-            if not role_exists.scalar():
-                await db.execute(text(f"CREATE ROLE {role_name} NOLOGIN"))
-            await db.execute(text(f"GRANT USAGE ON SCHEMA {schema_name} TO {role_name}"))
-            await db.execute(text(f"GRANT SELECT ON ALL TABLES IN SCHEMA {schema_name} TO {role_name}"))
-            await db.execute(text(f"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema_name} GRANT SELECT ON TABLES TO {role_name}"))
+            # The same schema, roles and sandbox grants a registered user gets.
+            await provision_user_schema(db, schema_name)
 
             # Create tables
             ddl_blocks = []
@@ -34,7 +27,8 @@ async def setup_mock_db(problems):
                 cols = [f"{c['name']} {c['type']}" for c in t["columns"]]
                 await db.execute(text(f"CREATE TABLE IF NOT EXISTS {schema_name}.{t['name']} ({', '.join(cols)})"))
                 ddl_blocks.append(f"CREATE TABLE {t['name']} ({', '.join(cols)});")
-            
+            await provision_user_schema(db, schema_name)  # again: hands the new tables to the user's roles
+
             # We skip inserting into table_embeddings and just mock the DDL context in state for now
             # since pgvector embeddings require litellm/sentence-transformers setup per table.
             p["_ddl_context"] = "\n\n".join(ddl_blocks)

@@ -6,10 +6,10 @@ classified is exactly what runs (no parser differentials between sqlglot and Pos
 """
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import dataclass, field
 from enum import Enum
-
-import logging
 
 import sqlglot
 import sqlglot.expressions as exp
@@ -27,13 +27,135 @@ class StatementClass(str, Enum):
     REJECTED = "REJECTED"    # never runs: multi-statement, unparseable, GRANT/COPY/SET/...
 
 
-# Functions that read files, sleep, signal backends, or reach outside the database.
-BLOCKED_FUNCTIONS = {
-    "pg_sleep", "pg_sleep_for", "pg_sleep_until", "pg_read_file", "pg_read_binary_file",
-    "pg_ls_dir", "pg_stat_file", "lo_import", "lo_export", "dblink", "dblink_exec",
-    "pg_terminate_backend", "pg_cancel_backend", "set_config", "pg_reload_conf",
-    "pg_rotate_logfile", "query_to_xml", "pg_advisory_lock", "current_setting",
-}
+# Functions user SQL may call (sqlglot leaves functions it does not model as `exp.Anonymous`).
+# Anything else is rejected, so a function nobody thought of (pg_ls_waldir, lo_get, txid_current,
+# set_config, ...) fails closed. Admins can extend it with `safety.extra_allowed_functions`.
+ALLOWED_FUNCTIONS = frozenset("""
+    ascii chr btrim ltrim rtrim lpad rpad repeat split_part strpos starts_with translate concat concat_ws
+    format left right lower upper initcap length char_length character_length octet_length bit_length
+    substr substring replace reverse overlay position quote_ident quote_literal quote_nullable
+    regexp_match regexp_matches regexp_replace regexp_split_to_array regexp_split_to_table regexp_count
+    regexp_instr regexp_like regexp_substr md5 sha224 sha256 sha384 sha512 encode decode to_hex normalize
+    unistr casefold
+    abs cbrt ceil ceiling degrees div exp factorial floor gcd lcm ln log log10 mod pi power pow radians
+    round scale sign sqrt trunc width_bucket random random_normal min_scale trim_scale
+    sin cos tan cot asin acos atan atan2 sind cosd tand cotd asind acosd atand atan2d sinh cosh tanh
+    asinh acosh atanh
+    age clock_timestamp current_date current_time current_timestamp date_bin date_part date_trunc
+    extract isfinite justify_days justify_hours justify_interval localtime localtimestamp make_date
+    make_interval make_time make_timestamp make_timestamptz now statement_timestamp timeofday
+    transaction_timestamp to_char to_date to_number to_timestamp date_add date_subtract timezone
+    count sum avg min max array_agg string_agg bool_and bool_or every bit_and bit_or bit_xor stddev
+    stddev_pop stddev_samp variance var_pop var_samp corr covar_pop covar_samp regr_avgx regr_avgy
+    regr_count regr_intercept regr_r2 regr_slope regr_sxx regr_sxy regr_syy percentile_cont
+    percentile_disc mode json_agg jsonb_agg json_object_agg jsonb_object_agg any_value
+    row_number rank dense_rank percent_rank cume_dist ntile lag lead first_value last_value nth_value
+    coalesce nullif greatest least num_nulls num_nonnulls
+    to_json to_jsonb array_to_json row_to_json json_build_array jsonb_build_array json_build_object
+    jsonb_build_object json_object jsonb_object json_array_length jsonb_array_length json_each
+    jsonb_each json_each_text jsonb_each_text json_extract_path jsonb_extract_path
+    json_extract_path_text jsonb_extract_path_text json_object_keys jsonb_object_keys
+    json_array_elements jsonb_array_elements json_array_elements_text jsonb_array_elements_text
+    json_typeof jsonb_typeof jsonb_set jsonb_insert jsonb_pretty json_strip_nulls jsonb_strip_nulls
+    jsonb_path_query jsonb_path_exists jsonb_path_match jsonb_path_query_array jsonb_path_query_first
+    json_to_record jsonb_to_record json_to_recordset jsonb_to_recordset
+    array_append array_cat array_dims array_fill array_length array_lower array_upper array_ndims
+    array_position array_positions array_prepend array_remove array_replace array_to_string
+    string_to_array cardinality unnest trim_array array_reverse array_sort array_sample array_shuffle
+    generate_series generate_subscripts
+    to_tsvector to_tsquery plainto_tsquery phraseto_tsquery websearch_to_tsquery ts_rank ts_rank_cd
+    ts_headline
+    int4range int8range numrange daterange tsrange tstzrange lower_inc upper_inc lower_inf upper_inf
+    isempty range_merge
+    gen_random_uuid uuidv4 uuidv7 date text numeric int int4 int8 float4 float8 bool
+""".split())
+
+# sqlglot function classes that stand for something user SQL has no business calling.
+DENIED_FUNC_CLASSES = frozenset({
+    "ReadCSV", "ReadParquet", "ToFile", "CurrentStatement", "CurrentIpAddress", "CurrentAvailableRoles",
+    "CurrentSecondaryRoles", "CurrentSchemas", "CurrentSession", "CurrentTransaction",
+})
+# Postgres function names that must never run, whatever sqlglot class renders them.
+_DENIED_NAME = re.compile(r"^(pg_|lo_|dblink|txid_|set_config$|current_setting$|nextval$|setval$|currval$|"
+                          r"\w*_to_xml|query_to_xml|xpath)", re.I)
+_CALL_NAME = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+
+
+def _allowed_functions() -> frozenset[str]:
+    from backend.core.config import cfg
+
+    extra = cfg("safety", "extra_allowed_functions", default=None) or []
+    return ALLOWED_FUNCTIONS | {str(f).lower() for f in extra}
+
+
+def function_violations(node: exp.Expression) -> list[str]:
+    """Names of the calls in `node` that are not allowed (empty list: all fine)."""
+    allowed, bad = _allowed_functions(), set()
+    for f in node.find_all(exp.Func):
+        parent = f.parent
+        if isinstance(parent, exp.Dot) and parent.expression is f:  # schema-qualified call
+            qualifier = parent.this.name.lower() if isinstance(parent.this, exp.Expression) else ""
+            if qualifier != "pg_catalog":
+                bad.add(f"{qualifier}.{f.name}")
+                continue
+        if isinstance(f, exp.Anonymous):
+            if f.name.lower() not in allowed:
+                bad.add(f.name.lower())
+            continue
+        if type(f).__name__ in DENIED_FUNC_CLASSES:
+            bad.add(type(f).__name__)
+            continue
+        m = _CALL_NAME.match(f.sql(dialect="postgres"))
+        if m and _DENIED_NAME.match(m.group(1)):
+            bad.add(m.group(1).lower())
+    for dt in node.find_all(exp.DataType):  # 'u_other.t'::regclass would reveal what exists
+        if dt.sql(dialect="postgres").lower().startswith("reg"):
+            bad.add(f"cast to {dt.sql(dialect='postgres').lower()}")
+    return sorted(bad)
+
+
+def _resolved(t: exp.Table) -> str:
+    """The name Postgres looks up: unquoted identifiers fold to lower case."""
+    ident = t.this
+    return t.name if isinstance(ident, exp.Identifier) and ident.quoted else t.name.lower()
+
+
+def _is_cte_reference(t: exp.Table, name: str) -> bool:
+    """Does `t` refer to a CTE in scope (rather than to a relation)? A CTE body sees only the
+    CTEs before it in its WITH list (all of them if RECURSIVE), never itself otherwise:
+    `WITH pg_tables AS (SELECT * FROM pg_tables) ...` reads the real catalog view."""
+    node = t
+    while node.parent is not None:
+        parent = node.parent
+        if isinstance(parent, exp.With) and isinstance(node, exp.CTE):
+            ctes = list(parent.expressions)
+            visible = ctes if parent.args.get("recursive") else ctes[:ctes.index(node)]
+            if name in {c.alias_or_name.lower() if not c.args["alias"].this.quoted else c.alias_or_name for c in visible}:
+                return True
+            node = parent.parent  # the statement that owns this WITH; its list was just handled
+            if node is None:
+                return False
+            continue
+        with_ = parent.args.get("with_")
+        if isinstance(with_, exp.With) and node is not with_:
+            if name in {c.alias_or_name.lower() if not c.args["alias"].this.quoted else c.alias_or_name
+                        for c in with_.expressions}:
+                return True
+        node = parent
+    return False
+
+
+def referenced_tables(node: exp.Expression) -> list[str]:
+    """Every relation the statement reads or writes, as Postgres would resolve its name;
+    CTE references and table functions (FROM generate_series(...)) excluded."""
+    out: list[str] = []
+    for t in node.find_all(exp.Table):
+        if not isinstance(t.this, exp.Identifier) or not t.name:
+            continue
+        name = _resolved(t)
+        if not _is_cte_reference(t, name) and name not in out:
+            out.append(name)
+    return out
 
 
 @dataclass
@@ -96,9 +218,9 @@ def classify(sql: str) -> Classification:
                          exp.Commit, exp.Rollback, exp.Use)):
         return _rejected(normalized, f"{type(node).__name__} statements are not allowed", kind=type(node).__name__.lower())
 
-    blocked = sorted({f.name.lower() for f in node.find_all(exp.Anonymous) if f.name.lower() in BLOCKED_FUNCTIONS})
-    if blocked:
-        return _rejected(normalized, f"Blocked function(s): {', '.join(blocked)}")
+    denied = function_violations(node)
+    if denied:
+        return _rejected(normalized, f"Function(s) not allowed: {', '.join(denied)}")
 
     qualified = sorted({f"{t.db}.{t.name}" for t in node.find_all(exp.Table) if t.db})
     if qualified:
