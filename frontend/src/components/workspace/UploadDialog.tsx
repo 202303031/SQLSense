@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { previewFile, type CsvPreview } from '../../lib/csvPreview';
 import { X, UploadCloud, Loader2 } from 'lucide-react';
 import { api, errorMessage } from '../../api/client';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
@@ -13,17 +14,32 @@ export default function UploadDialog({ onClose }: Props) {
   const [tableName, setTableName] = useState('');
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<CsvPreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const setActiveDatasource = useWorkspaceStore(state => state.setActiveDatasource);
   const queryClient = useQueryClient();
+
+  const chosen = useRef<File | null>(null);
+  const choose = (f: File | null) => {
+    chosen.current = f;
+    setFile(f);
+    setPreview(null);
+    setPreviewError(null);
+    if (!f) return;
+    setTableName(f.name.replace(/\.csv$/i, '').toLowerCase());
+    previewFile(f)
+      .then((p) => {
+        if (chosen.current !== f) return; // another file was picked meanwhile
+        if (p.columns.length) setPreview(p); else setPreviewError('The file looks empty.');
+      })
+      .catch(() => { if (chosen.current === f) setPreviewError('Could not read the file to preview its columns.'); });
+  };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     if (e.dataTransfer.files?.length) {
       const dropped = e.dataTransfer.files[0];
-      if (dropped.type === 'text/csv' || dropped.name.endsWith('.csv')) {
-        setFile(dropped);
-        setTableName(dropped.name.replace('.csv', '').toLowerCase());
-      }
+      if (dropped.type === 'text/csv' || dropped.name.toLowerCase().endsWith('.csv')) choose(dropped);
     }
   };
 
@@ -72,13 +88,7 @@ export default function UploadDialog({ onClose }: Props) {
                   type="file" 
                   accept=".csv" 
                   className="hidden" 
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) {
-                      setFile(f);
-                      setTableName(f.name.replace('.csv', '').toLowerCase());
-                    }
-                  }} 
+                  onChange={(e) => { const f = e.target.files?.[0]; if (f) choose(f); }} 
                 />
               </label>
             </div>
@@ -92,7 +102,7 @@ export default function UploadDialog({ onClose }: Props) {
                     <p className="text-xs text-primary-muted">{(file.size / 1024).toFixed(1)} KB</p>
                   </div>
                 </div>
-                <button onClick={() => setFile(null)} className="text-primary-muted hover:text-white p-1">
+                <button onClick={() => choose(null)} aria-label="Remove file" className="text-primary-muted hover:text-white p-1">
                   <X className="w-4 h-4" />
                 </button>
               </div>
@@ -107,24 +117,7 @@ export default function UploadDialog({ onClose }: Props) {
                 />
               </div>
 
-              {/* Mock inferred columns section */}
-              <div>
-                <label className="block text-sm font-medium text-primary-muted mb-2">Detected Columns (Preview)</label>
-                <div className="bg-slate-ground border border-slate-hairline rounded-lg overflow-hidden text-xs font-mono">
-                  <div className="flex justify-between px-3 py-1.5 border-b border-slate-hairline text-primary">
-                    <span>id</span>
-                    <span className="text-accent-cyan">bigint</span>
-                  </div>
-                  <div className="flex justify-between px-3 py-1.5 border-b border-slate-hairline text-primary">
-                    <span>name</span>
-                    <span className="text-accent-cyan">text</span>
-                  </div>
-                  <div className="flex justify-between px-3 py-1.5 text-primary">
-                    <span>created_at</span>
-                    <span className="text-accent-cyan">timestamptz</span>
-                  </div>
-                </div>
-              </div>
+              <DetectedColumns preview={preview} error={previewError} />
             </div>
           )}
         </div>
@@ -147,6 +140,44 @@ export default function UploadDialog({ onClose }: Props) {
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+const MAX_COLUMNS = 200;
+
+/** The file's header and the types the upload will probably give each column (see lib/csvPreview). */
+function DetectedColumns({ preview, error }: { preview: CsvPreview | null; error: string | null }) {
+  if (error) return <p className="text-sm text-primary-muted">{error}</p>;
+  if (!preview) return <p className="text-sm text-primary-muted">Reading columns…</p>;
+  const { columns, rowsRead, partial } = preview;
+  return (
+    <div>
+      <label className="block text-sm font-medium text-primary-muted mb-2">
+        Detected columns ({columns.length})
+      </label>
+      <div className="bg-slate-ground border border-slate-hairline rounded-lg overflow-y-auto max-h-48 text-xs font-mono" role="list"
+           aria-label="Detected columns">
+        {columns.map((c) => {
+          const renamed = c.header.trim().toLowerCase() !== c.name; // not just lowercased
+          return (
+          <div key={c.name} role="listitem" className="flex justify-between gap-3 px-3 py-1.5 border-b border-slate-hairline last:border-b-0 text-primary">
+            <span className="truncate" title={renamed ? `"${c.header}" in the file` : undefined}>
+              {c.name}{renamed && <span className="text-primary-muted"> ← {c.header || '(blank)'}</span>}
+            </span>
+            <span className="text-accent-cyan shrink-0">{c.type}</span>
+          </div>
+          );
+        })}
+      </div>
+      <p className="mt-1 text-xs text-primary-muted">
+        Types guessed from the first {rowsRead} row{rowsRead === 1 ? '' : 's'}{partial ? ' of the file' : ''}; the upload decides.
+      </p>
+      {columns.length > MAX_COLUMNS && (
+        <p role="alert" className="mt-1 text-xs text-semantic-error">
+          The file has {columns.length} columns; the limit is {MAX_COLUMNS}.
+        </p>
+      )}
     </div>
   );
 }
