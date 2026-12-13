@@ -14,6 +14,7 @@
 - `/health` reports `runtime_role`, `runtime_superuser` and sandbox connectivity; the API logs a warning at startup if it runs as a superuser.
 
 ### Changed (sandbox SQL execution)
+- The downgrade of migration `b7d2a9c4e611` no longer drops the cluster-wide role `sqlsense_history_reader`; it revokes its grants and policies and keeps the role (D28).
 - New settings: `MIGRATION_DATABASE_URL` (Alembic), `SQLSENSE_APP_PASSWORD`, `SANDBOX_DB_PASSWORD`, optional `SANDBOX_RO_URL` / `SANDBOX_RW_URL`; new `sandbox` section in `config.yaml`. `.env.example` now runs the API as `sqlsense_app`.
 - **Upgrading an existing install:** set `MIGRATION_DATABASE_URL` to the current (owner) URL, run `make migrate`, then point `DATABASE_URL` at `sqlsense_app` (password `SQLSENSE_APP_PASSWORD`, or the development default). Until then the app keeps working as before but warns that it runs as a superuser.
 - Snapshots and staged re-uploads are owned by `sqlsense_app` and readable by their owner's read-only role (replaces the per-transaction grant of D20). User schemas are owned by `sqlsense_app`.

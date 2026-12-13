@@ -75,4 +75,5 @@ def downgrade() -> None:
     op.execute(f"REVOKE USAGE ON SCHEMA public FROM {READER}")
     op.drop_table("audit_log")  # DROP is not blocked by the row/truncate triggers
     op.execute("DROP FUNCTION IF EXISTS audit_log_immutable()")
-    op.execute(f"DROP ROLE IF EXISTS {READER}")
+    # The role is cluster-wide (other databases may use it) and is kept on purpose: it is left
+    # with no grants here, and upgrade() only creates it if it is missing (D28).

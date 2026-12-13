@@ -225,3 +225,11 @@ the statement it checks `current_user` / `session_user` are still the user's `_r
 the runtime login, otherwise it rolls everything back and logs a security event. Residual
 risk, accepted and documented: a statement that escaped all of that would run with the
 runtime's privileges (all users' data, but no superuser, no audit-log tampering, no files).
+
+### D28. Downgrades never drop roles
+Roles are cluster-wide: other databases on the same server (a second install, the test
+database) may hold grants to them or use them, and `DROP ROLE` fails or breaks those. The
+downgrade of `b7d2a9c4e611` used to run `DROP ROLE IF EXISTS sqlsense_history_reader`; it now
+only drops its policies and revokes its grants, as `d1e2f3a4b5c6` already does for its roles.
+The upgrade creates the role only if it is missing, so downgrading and upgrading again works.
+A role left behind has no grants and cannot log in; removing it is a manual, deliberate step.
