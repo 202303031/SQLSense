@@ -91,25 +91,27 @@ Defined in `backend/agent/state.py`:
 | Field | Type | Set by |
 |-------|------|--------|
 | `question` | `str` | caller |
-| `user_id` | `str` | caller |
 | `datasource_id` | `str` | caller |
-| `schema_name` | `str` | API layer (from JWT, never by model) |
+| `schema_name` | `str` | API layer (from the user's DB row, never by the model) |
 | `relevant_tables` | `list[str]` | understand |
 | `ddl_context` | `str` | understand |
-| `sql` | `str \| None` | generate |
+| `sql` | `str \| None` | generate, repair |
 | `validated_sql` | `str \| None` | validate |
 | `validation_error` | `str \| None` | validate |
 | `columns` | `list[str]` | execute |
 | `rows` | `list[list[Any]]` | execute |
 | `row_count` | `int` | execute |
+| `truncated` | `bool` | execute (row/byte/cell caps) |
+| `truncated_reason` | `str \| None` | execute |
 | `db_error` | `str \| None` | execute |
+| `last_error_stage` | `str \| None` | validate, execute |
 | `repair_attempts` | `int` | repair |
 | `repair_log` | `list[dict]` | repair |
-| `explanation` | `str \| None` | answer |
+| `explanation` | `str \| None` | answer, fail |
 | `failure_stage` | `str \| None` | fail |
+| `model_used` | `str \| None` | generate, repair |
 | `timings_ms` | `dict[str, int]` | all nodes |
 | `tokens` | `dict[str, int]` | generate, repair, answer |
-| `cost_usd` | `float` | generate, repair, answer |
 | `trace_id` | `str` | caller |
 
 ## Stack
@@ -117,21 +119,24 @@ Defined in `backend/agent/state.py`:
 | Layer | Technology |
 |-------|-----------|
 | Frontend | React 19 + TypeScript + Vite, TanStack Query, React Router, Zustand, Tailwind, Vitest |
-| Backend | Python 3.11, FastAPI, SQLAlchemy 2 + psycopg3, Alembic, Pydantic v2 |
+| Backend | Python 3.12, FastAPI, SQLAlchemy 2 + psycopg3, Alembic, Pydantic v2 |
 | Agent | LangGraph, litellm (model wrapper), sqlglot (SQL parsing) |
 | Storage | Postgres 16 (Docker), pgvector for schema embeddings |
 | Embeddings | sentence-transformers `all-MiniLM-L6-v2`, saved once to `models/` by `make models` (local, no API key, no download at runtime) |
-| Observability | Langfuse (self-hosted via docker-compose) |
+| Observability | Audit log in Postgres (`/api/history`), `/health`, LLM fallback logs |
 
 ## Models
 
-Selectable from `config.yaml` with zero code changes:
+`llm.model_chain` in `config.yaml` is tried in order; a model whose provider key is not set is
+skipped, and transient errors (429, 5xx, timeouts) move on to the next one. Check the names
+against the live providers with `make check-models`.
 
-| Model | Provider | Notes |
-|-------|----------|-------|
-| `gemini/gemini-2.0-flash` | Google AI Studio (free tier) | Default |
-| `groq/qwen-2.5-coder-32b` | Groq | Fallback |
-| `ollama/qwen2.5-coder:7b` | Local Ollama | Optional |
+| Model | Provider | Key |
+|-------|----------|-----|
+| `gemini/gemini-3.1-flash-lite` | Google AI Studio | `GOOGLE_API_KEY` (first choice) |
+| `groq/openai/gpt-oss-120b` | Groq | `GROQ_API_KEY` |
+| `anthropic/claude-haiku-5-5` | Anthropic | `ANTHROPIC_API_KEY` |
+| `ollama/qwen2.5-coder:7b` | Local Ollama | `OLLAMA_API_BASE` |
 
 ## Directory structure
 
@@ -142,14 +147,19 @@ sqlsense/
     agent/                nodes.py, graph.py, prompts.py, state.py
     api/                  routes, deps, schemas
     db/                   models, migrations, isolation.py
-    ingest/               csv_loader.py, describe.py
-    practice/             problems.json, checker.py
+    ingest/               csv_loader.py, describe.py, embedding.py
+    safety/               classifier, sandbox, executor, versions, replace
+    insights/             profiles and change reports
+    audit/                audit log
+    core/                 config, LLM fallback chain
+    practice/             problems.json
   evals/                  run_eval.py, results/
-  tools/graphify.py       Dependency graph tool
-  docs/                   api-contract.md, architecture.md, graph.json, graph.mmd
+  tools/                  check_models.py, fetch_model.py, graphify.py
+  models/                 embedding model (`make models`, not in git)
+  docs/                   api-contract.md, DECISIONS.md, architecture.md, graph.json, graph.mmd
   .antigravity/workflows/ edit-file.md, new-feature.md
-  docker-compose.yml      Postgres + Langfuse
-  config.yaml             Runtime config (model, agent, embedding, ingest)
+  docker-compose.yml      Postgres (pgvector)
+  config.yaml             Runtime config (LLM chain, agent, embedding, ingest, safety, sandbox, insights)
   .env.example            Required/optional env vars
 ```
 
@@ -157,9 +167,10 @@ sqlsense/
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `model.name` | `gemini/gemini-2.0-flash` | litellm model identifier |
-| `model.temperature` | `0.0` | LLM temperature |
-| `model.max_tokens` | `4096` | LLM max output tokens |
+| `llm.model_chain` | see [Models](#models) | litellm model ids, tried in order |
+| `llm.max_retries` | `3` | Passes over the chain for transient errors |
+| `llm.base_backoff_s` | `1.0` | Backoff between passes (doubles each pass) |
+| `llm.request_timeout_s` | `60` | Per-call timeout |
 | `agent.top_k_tables` | `5` | Tables returned by understand node |
 | `agent.max_repair_attempts` | `3` | Max repair loops |
 | `agent.row_limit` | `1000` | LIMIT injected by validate |
@@ -184,11 +195,10 @@ sqlsense/
 | `SANDBOX_DB_PASSWORD` | No | Password the migration gives both sandbox roles (dev default if unset) |
 | `SANDBOX_RO_URL`, `SANDBOX_RW_URL` | No | Override the sandbox connections (default: derived from `DATABASE_URL`) |
 | `JWT_SECRET` | Yes | Secret for JWT signing |
-| `GOOGLE_API_KEY` | Yes | Google AI Studio API key |
-| `GROQ_API_KEY` | No | Groq API key |
-| `LANGFUSE_PUBLIC_KEY` | No | Langfuse public key |
-| `LANGFUSE_SECRET_KEY` | No | Langfuse secret key |
-| `LANGFUSE_HOST` | No | Langfuse host URL |
+| `GOOGLE_API_KEY`, `GROQ_API_KEY`, `ANTHROPIC_API_KEY` | At least one LLM | Provider keys; models without a key are skipped |
+| `OLLAMA_API_BASE` | No | Local Ollama URL (enables the Ollama model) |
+| `CORS_ORIGINS` | No | Comma-separated allowed origins (default `http://localhost:5173`) |
+| `ADMIN_EMAILS` | No | Comma-separated emails that get the admin role on registration |
 
 ## API surface
 

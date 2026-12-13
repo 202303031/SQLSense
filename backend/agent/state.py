@@ -37,5 +37,4 @@ class AgentState(TypedDict):
     model_used: Optional[str]
     timings_ms: Dict[str, int]
     tokens: Dict[str, int]
-    cost_usd: float
     trace_id: str

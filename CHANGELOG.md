@@ -11,6 +11,7 @@
 - `/health` reports `embedding` (`ok`, `model`, `path`, `loaded`; with `?deep=true` also `dim` from a test sentence). It is optional (`required: false`) and does not make the status `degraded`.
 
 ### Fixed (Phase 6)
+- README: the models table listed retired models (now the configured chain), the stack said Python 3.11 (it is 3.12), Langfuse was still listed (removed in Phase 1) in the stack, directory tree and env vars, the config table documented `model.*` keys that no longer exist (now `llm.*`), and the agent state table listed `user_id` and `cost_usd` and missed five fields. The unused `cost_usd` field is removed from `AgentState`.
 - `evals/run_eval.py` failed on import (`route_after_repair` no longer exists), defaulted to a retired model, kept resume state in `evals/eval_state.json` and appended rows to README.md.
 - Registrations at the same time could fail with HTTP 500 "tuple concurrently updated": each one granted USAGE on the shared `sqlsense_snapshots` schema. Provisioning now takes a transaction-scoped advisory lock before that grant.
 - Uploading a CSV whose table name had belonged to a deleted datasource returned HTTP 500 (`uq_table_versions_user_table_version`): uploads always wrote version 1, but deleting a datasource keeps its version rows. Uploads now continue the table's version chain, deleting a datasource records a dropped `delete` version for each table, and the change report of a version that follows a dropped one describes a new table instead of comparing with the dropped one.
