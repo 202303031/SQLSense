@@ -179,13 +179,16 @@ async def reupload(
     datasource_id: str,
     file: UploadFile = File(...),
     table: Optional[str] = Form(None),
+    source_table: Optional[str] = Form(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     ctx: dict = Depends(session_ctx),
 ):
     """Stage a new version of a table's data and report what would change. Nothing changes
-    until the returned change request is confirmed via /api/sql/changes/{id}/confirm."""
-    _file_kind(file)
+    until the returned change request is confirmed via /api/sql/changes/{id}/confirm.
+    A PDF gives one of its tables: `source_table` (e.g. p3_1), or by default the one at the
+    position the table last came from (D34)."""
+    kind = _file_kind(file)
     ds = await _owned_datasource(db, datasource_id, current_user)
     tables = await _tables_of(db, ds.id)
     if table is None:
@@ -194,8 +197,19 @@ async def reupload(
         table = tables[0]
     elif table not in tables:
         raise HTTPException(status_code=404, detail="Table not found")
+    filename = file.filename or f"upload.{kind}"
+    if kind == "pdf":
+        ex = await _read_pdf(file)
+        t = await _pick_pdf_table(db, current_user, table, ex, source_table)
+        fileobj, label = io.BytesIO(pdf_loader.table_csv(t)), f"{filename} table {t.key}"
+        options, source = pdf_loader.PDF_CSV_OPTIONS, _pdf_source(filename, t)
+    else:
+        if source_table:
+            raise HTTPException(status_code=400, detail="'source_table' is only for PDF files")
+        fileobj, label, options, source = file.file, filename, None, {"kind": "csv", "file": filename}
     try:
-        cr, report = await replace.preview_replace(current_user, ds.id, table, file.file, file.filename or "upload.csv", ctx)
+        cr, report = await replace.preview_replace(current_user, ds.id, table, fileobj, label, ctx,
+                                                   read_options=options, source=source)
     except IngestError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except executor.SafetyError as e:
@@ -204,6 +218,22 @@ async def reupload(
     out["preview"].pop("report", None)  # returned once, below
     return {"change_request": out, "report": jsonable_encoder(report),
             "confirmation": "type_table_name" if cr.confirm_phrase else "confirm"}
+
+
+async def _pick_pdf_table(db: AsyncSession, user: User, table: str, ex: pdf_extract.Extraction,
+                          wanted: str | None) -> pdf_extract.PdfTable:
+    found = {t.key: t for t in ex.tables}
+    listing = ", ".join(found) or "none"
+    if not wanted:
+        last = await versions.latest_source(db, user.id, table) or {}
+        wanted = last.get("table") if last.get("kind") == "pdf" else None
+        if wanted is None:  # the table came from a CSV: only an unambiguous PDF will do
+            if len(found) == 1:
+                return next(iter(found.values()))
+            raise HTTPException(status_code=400, detail=f"Name the PDF table in 'source_table'; tables found: {listing}")
+    if wanted not in found:
+        raise HTTPException(status_code=400, detail=f"The PDF has no table {wanted}; tables found: {listing}")
+    return found[wanted]
 
 
 @router.delete("/{datasource_id}")

@@ -54,7 +54,10 @@ async def cleanup_expired(user: User) -> None:
 
 
 async def preview_replace(user: User, datasource_id: str, table: str, fileobj: BinaryIO, filename: str,
-                          ctx: dict | None = None) -> tuple[ChangeRequest, dict[str, Any]]:
+                          ctx: dict | None = None, *, read_options: dict | None = None,
+                          source: dict | None = None) -> tuple[ChangeRequest, dict[str, Any]]:
+    """`fileobj` is CSV (for a PDF: one of its tables as CSV, see backend/ingest/pdf_loader.py).
+    `source` is stored with the change request and becomes the new version's source."""
     from backend.safety.executor import PREVIEW_TTL, Conflict, NotFound, sql_hash
 
     ctx = ctx or {}
@@ -76,7 +79,7 @@ async def preview_replace(user: User, datasource_id: str, table: str, fileobj: B
         await s.rollback()
 
     stage = f"stage_{uuid.uuid4().hex}"
-    result = await ingest_csv(fileobj, stage, SNAPSHOT_SCHEMA, engine)  # raises IngestError
+    result = await ingest_csv(fileobj, stage, SNAPSHOT_SCHEMA, engine, read_options=read_options)  # raises IngestError
     try:
         async with AsyncSessionLocal() as s:
             await versions.grant_owner_read(s, schema, stage)  # the report reads it on the sandbox
@@ -107,7 +110,7 @@ async def preview_replace(user: User, datasource_id: str, table: str, fileobj: B
             preview={"affected_rows": result.row_count, "table_rows": {table: live.row_count}, "sample_before": None,
                      "undo_available": undo_ok, "warnings": warnings, "staged_table": stage,
                      "base_version_id": old.version_id,
-                     "filename": clean_name, "report": report},
+                     "filename": clean_name, "source": source, "report": report},
             confirm_phrase=table if breaking or not undo_ok else None,
             status="previewed", expires_at=datetime.now(timezone.utc) + PREVIEW_TTL,
         )

@@ -327,7 +327,8 @@ async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | N
             for t, parent in parents.items():
                 v = await versions.record_version(
                     s, user_id=user.id, schema=schema, table=t, action=_version_action(cr.kind),
-                    datasource_id=cr.datasource_id, parent=parent, change_request_id=cr.id)
+                    datasource_id=cr.datasource_id, parent=parent, change_request_id=cr.id,
+                    source=(cr.preview or {}).get("source") if cr.kind == replace.KIND else None)
                 new_ids.append(v.id)
                 await versions.prune(s, user.id, t)
 

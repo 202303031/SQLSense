@@ -105,10 +105,12 @@ export const api = {
       return request<UploadResult>('/datasources/upload', { method: 'POST', body: form });
     },
     /** Stage new data for one table. Nothing changes until the returned change request is confirmed. */
-    reupload: (id: string, file: File, table?: string) => {
+    /** A PDF gives one of its tables: `sourceTable` (e.g. p3_1), or the one at the table's last position. */
+    reupload: (id: string, file: File, table?: string, sourceTable?: string) => {
       const form = new FormData();
       form.append('file', file);
       if (table) form.append('table', table);
+      if (sourceTable) form.append('source_table', sourceTable);
       return request<ReuploadResponse>(`/datasources/${id}/reupload`, { method: 'POST', body: form });
     },
     delete: (id: string) => request<void>(`/datasources/${id}`, { method: 'DELETE' }),

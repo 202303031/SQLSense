@@ -25,7 +25,7 @@ and clears its cached data.
 | GET | `/api/auth/me` | — | `{user}`; `user` is `{id, email, role}`, role `admin` or `user` |
 | GET | `/api/datasources` | — | `Datasource[]` |
 | POST | `/api/datasources/upload` | `multipart(file, name)` (`.csv` or `.pdf`) | `UploadResult` |
-| POST | `/api/datasources/{id}/reupload` | `multipart(file, table?)` | `ReuploadResponse` |
+| POST | `/api/datasources/{id}/reupload` | `multipart(file, table?, source_table?)` (`.csv` or `.pdf`) | `ReuploadResponse` |
 | DELETE | `/api/datasources/{id}` | — | `{status}` (drops its tables; their version history is kept and gets a dropped `delete` version) |
 | GET | `/api/datasources/{id}/schema` | — | `{tables: TableSchema[]}` |
 | GET | `/api/datasources/{id}/preview` | `?table=&limit=` | `{columns, rows}` |
@@ -37,7 +37,12 @@ and clears its cached data.
 | POST | `/api/practice/problems/{id}/attempt` | `{sql}` | `{passed, expected_shape, diff}` |
 
 `reupload`: `table` is required when the datasource has more than one table. Nothing changes until
-the returned change request is confirmed through `/api/sql/changes/{id}/confirm`.
+the returned change request is confirmed through `/api/sql/changes/{id}/confirm`. With a `.pdf`,
+one of its tables replaces `table`: `source_table` (e.g. `p3_1`), or by default the table at the
+position `table` last came from (its latest version's `source.table`). If the table last came
+from a CSV, a PDF with exactly one table needs no `source_table`. A missing or ambiguous table is
+a 400 that lists the tables found. `source_table` with a CSV is a 400. The change request's
+`preview.source` becomes the new version's `source`; an undo restores the earlier version's.
 
 `upload` of a `.csv` (≤ `ingest.max_file_size_mb`) creates one table named after `name`;
 `report` is `null`. A `.pdf` (≤ `ingest.pdf.max_file_size_mb`) creates one datasource with

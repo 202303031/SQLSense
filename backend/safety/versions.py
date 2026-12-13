@@ -65,6 +65,14 @@ async def latest_version(session: AsyncSession, user_id: str, table: str) -> Tab
     )).scalars().first()
 
 
+async def latest_source(session: AsyncSession, user_id: str, table: str) -> dict | None:
+    """The file the table's data last came from (an upload or re-upload; SQL changes have none)."""
+    row = await session.execute(select(TableVersion.source).where(
+        TableVersion.user_id == user_id, TableVersion.table_name == table, TableVersion.source.is_not(None))
+        .order_by(TableVersion.version.desc()).limit(1))
+    return row.scalar()
+
+
 async def record_version(session: AsyncSession, *, user_id: str, schema: str, table: str, action: str,
                          datasource_id: str | None, parent: TableVersion | None,
                          change_request_id: str | None = None,
