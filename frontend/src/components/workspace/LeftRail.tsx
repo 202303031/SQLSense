@@ -1,6 +1,6 @@
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import type { Datasource } from '../../api/types';
-import { Database, Plus, GraduationCap, LogOut, RefreshCw, ScrollText } from 'lucide-react';
+import { Database, FileText, Plus, GraduationCap, LogOut, RefreshCw, ScrollText } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useState } from 'react';
@@ -58,19 +58,22 @@ export default function LeftRail({ datasources }: Props) {
                     : 'text-primary hover:bg-slate-hairline/50'
                 }`}
               >
-                <span className="font-medium truncate">{ds.name}</span>
+                <span className="font-medium truncate flex items-center gap-1.5">
+                  {ds.source_kind === 'pdf' && <FileText className="w-3.5 h-3.5 shrink-0 text-primary-muted" aria-label="PDF" />}
+                  {ds.name}
+                </span>
                 <span className="text-xs text-primary-muted mt-0.5 font-mono">
                   {ds.table_count} tables • {ds.row_count.toLocaleString()} rows
                 </span>
               </button>
-              <button
+              {ds.table_count > 0 && <button
                 onClick={() => setReupload(ds)}
                 className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded text-primary-muted hover:text-white opacity-0 group-hover/ds:opacity-100 focus:opacity-100 transition-opacity"
-                title="Re-upload CSV…"
-                aria-label={`Re-upload CSV for ${ds.name}`}
+                title="Re-upload data…"
+                aria-label={`Re-upload data for ${ds.name}`}
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-              </button>
+              </button>}
             </div>
           ))}
           {datasources.length === 0 && (

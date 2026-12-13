@@ -153,6 +153,7 @@ export type SSEEventGenerate = StepEvent<'generate', { sql: string }>;
 export type SSEEventValidate = StepEvent<'validate', { ok: boolean; reason?: string | null }>;
 export type SSEEventExecute = StepEvent<'execute', { row_count: number; duration_ms: number; db_error?: string | null }>;
 export type SSEEventRepair = StepEvent<'repair', { attempt: number; db_error: string | null; new_sql: string }>;
+export type SSEEventAnswerDocument = StepEvent<'answer_document', never>; // only sent as running
 export type SSEEventAnswer = StepEvent<'answer', AnswerPayload>;
 export type SSEEventError = StepEvent<'error', ErrorPayload>;
 
@@ -162,6 +163,7 @@ export type QuerySSEEvent =
   | SSEEventValidate
   | SSEEventExecute
   | SSEEventRepair
+  | SSEEventAnswerDocument
   | SSEEventAnswer
   | SSEEventError;
 

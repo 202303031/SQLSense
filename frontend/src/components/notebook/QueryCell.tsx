@@ -2,6 +2,7 @@ import type { NotebookCell } from '../../store/cells';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import StepLedger from './StepLedger';
 import ResultTable from './ResultTable';
+import DocumentSources from './DocumentSources';
 import CopyButton from './CopyButton';
 import SaveQueryButton from './SaveQueryButton';
 import { RotateCcw, ChevronDown, ChevronRight, Code2 } from 'lucide-react';
@@ -48,8 +49,10 @@ export default function QueryCell({ cell, datasourceId }: Props) {
 
           {cell.finalSql && <SqlBlock sql={cell.finalSql} />}
 
-          <ResultTable columns={r.columns} rows={r.rows} durationMs={r.total_ms}
-                       truncated={r.truncated} truncatedReason={r.truncated_reason} />
+          {r.kind === 'document'
+            ? <DocumentSources sources={r.sources ?? []} />
+            : <ResultTable columns={r.columns} rows={r.rows} durationMs={r.total_ms}
+                           truncated={r.truncated} truncatedReason={r.truncated_reason} />}
 
           <div className="flex items-center gap-4 pt-2 flex-wrap">
             <button

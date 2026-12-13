@@ -8,13 +8,16 @@ interface Props {
 
 function summary(ev: QuerySSEEvent): string {
   switch (ev.step) {
-    case 'understand': return `Found ${ev.payload?.relevant_tables?.length ?? 0} relevant tables`;
+    case 'understand': return ev.payload?.route === 'document'
+      ? `Found ${ev.payload.passages} matching passages in the document`
+      : `Found ${ev.payload?.relevant_tables?.length ?? 0} relevant tables`;
     case 'generate': return 'Generated SQL';
     case 'validate': return ev.payload?.ok ? 'Validated' : `Validation failed: ${ev.payload?.reason ?? ''}`;
     case 'execute': return ev.payload?.db_error
       ? `Database error: ${ev.payload.db_error}`
       : `${ev.payload?.row_count ?? 0} rows in ${ev.payload?.duration_ms ?? 0}ms`;
     case 'repair': return `Attempt ${ev.payload?.attempt ?? '?'}: ${ev.payload?.db_error ?? ''}`;
+    case 'answer_document': return 'Reading the document';
     case 'answer': return 'Answer ready';
     case 'error': return ev.payload?.message ?? 'Failed';
   }

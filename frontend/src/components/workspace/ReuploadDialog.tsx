@@ -16,12 +16,14 @@ interface Props {
 }
 
 /**
- * Replace a table's data with a new CSV. The server stages it and reports what would change;
+ * Replace a table's data with a new CSV, or with one table of a PDF. The server stages it and reports what would change;
  * nothing changes until the user confirms, and the change can be undone afterwards.
  */
 export default function ReuploadDialog({ datasource, onClose }: Props) {
   const [file, setFile] = useState<File | null>(null);
   const [table, setTable] = useState('');
+  const [sourceTable, setSourceTable] = useState('');
+  const isPdf = !!file && file.name.toLowerCase().endsWith('.pdf');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [staged, setStaged] = useState<ReuploadResponse | null>(null);
@@ -36,7 +38,8 @@ export default function ReuploadDialog({ datasource, onClose }: Props) {
     setBusy(true);
     setError(null);
     try {
-      setStaged(await api.datasources.reupload(datasource.id, file, needsTable ? table : undefined));
+      setStaged(await api.datasources.reupload(datasource.id, file, needsTable ? table : undefined,
+                                               isPdf ? sourceTable.trim() || undefined : undefined));
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -63,13 +66,13 @@ export default function ReuploadDialog({ datasource, onClose }: Props) {
       {!staged && (
         <div className="space-y-4">
           <p className="text-sm text-primary-muted">
-            Upload a new CSV for a table in this datasource. You'll see what changes before anything is replaced.
+            Upload a new CSV or PDF for a table in this datasource. You'll see what changes before anything is replaced.
           </p>
           <label className="flex items-center gap-3 border-2 border-dashed border-slate-hairline rounded-xl p-5 cursor-pointer hover:border-accent-cyan transition-colors">
             <UploadCloud className="w-6 h-6 text-primary-muted" />
-            <span className="text-sm text-white">{file ? file.name : 'Choose a CSV file'}</span>
+            <span className="text-sm text-white">{file ? file.name : 'Choose a CSV or PDF file'}</span>
             {file && <span className="text-xs text-primary-muted">{(file.size / 1024).toFixed(1)} KB</span>}
-            <input type="file" accept=".csv" aria-label="CSV file" className="hidden"
+            <input type="file" accept=".csv,.pdf" aria-label="Data file" className="hidden"
                    onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           </label>
           {needsTable && (
@@ -80,6 +83,17 @@ export default function ReuploadDialog({ datasource, onClose }: Props) {
                 <option value="">Choose a table</option>
                 {tables.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
+            </label>
+          )}
+          {isPdf && (
+            <label className="block text-sm text-primary-muted">
+              Table in the PDF
+              <input aria-label="Table in the PDF" value={sourceTable} onChange={(e) => setSourceTable(e.target.value)}
+                     placeholder="same position as before, e.g. p3_1"
+                     className="mt-1 block w-full bg-slate-ground border border-slate-hairline rounded-lg px-3 py-2 text-sm text-primary font-mono" />
+              <span className="block mt-1 text-xs">
+                p3_1 is the first table on page 3. Leave empty to use the table at the position this one came from.
+              </span>
             </label>
           )}
           {error && <p role="alert" className="text-sm text-semantic-error">{error}</p>}
