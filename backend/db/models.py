@@ -25,6 +25,7 @@ class Datasource(Base):
     name = Column(String, nullable=False)
     table_count = Column(Integer, default=0)
     row_count = Column(Integer, default=0)
+    source_kind = Column(String, nullable=False, server_default="csv")  # csv | pdf
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     user = relationship("User", back_populates="datasources")
@@ -56,6 +57,22 @@ class TableEmbedding(Base):
     datasource = relationship("Datasource")
 
 
+class DocumentChunk(Base):
+    """A piece of a PDF page's text (outside its tables), for document answers (D33)."""
+    __tablename__ = "document_chunks"
+    __table_args__ = (Index("ix_document_chunks_datasource", "datasource_id", "page", "chunk_index"),)
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False)
+    datasource_id = Column(String, ForeignKey("datasources.id", ondelete="CASCADE"), nullable=False)
+    page = Column(Integer, nullable=False)
+    chunk_index = Column(Integer, nullable=False)
+    text = Column(Text, nullable=False)
+    ocr = Column(Boolean, nullable=False, server_default="false")
+    embedding = Column(Vector(384), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class TableVersion(Base):
     """One row per state of a user table. The live table always holds the latest version.
 
@@ -83,6 +100,7 @@ class TableVersion(Base):
     is_dropped = Column(Boolean, nullable=False, server_default="false")
     snapshot_table = Column(String, nullable=True)  # set once superseded; NULL for live or pruned
     profile = Column(JSON, nullable=True)  # see backend/insights/profile.py
+    source = Column(JSON, nullable=True)   # {"kind": "csv"|"pdf", "file", "table"?, "pages"?}; NULL for SQL changes
     pruned_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
