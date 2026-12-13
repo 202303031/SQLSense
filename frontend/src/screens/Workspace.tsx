@@ -3,7 +3,7 @@ import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { api } from '../api/client';
 import LeftRail from '../components/workspace/LeftRail';
 import Notebook from '../components/workspace/Notebook';
-import SchemaDrawer from '../components/workspace/SchemaDrawer';
+import RightDrawer from '../components/drawer/RightDrawer';
 import { useQuery } from '@tanstack/react-query';
 
 export default function Workspace() {
@@ -38,8 +38,8 @@ export default function Workspace() {
 
       {/* Right Drawer (Toggleable) */}
       {drawerTab && (
-        <div className="w-80 flex-shrink-0 border-l border-slate-hairline bg-slate-panel flex flex-col animate-fade-slide-in">
-          <SchemaDrawer />
+        <div className="w-[400px] flex-shrink-0 border-l border-slate-hairline bg-slate-panel flex flex-col animate-fade-slide-in">
+          <RightDrawer />
         </div>
       )}
     </div>

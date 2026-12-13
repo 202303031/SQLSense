@@ -7,6 +7,11 @@
 - API client keeps HTTP status on errors (`ApiError`), explains 410/429, and sends `X-Session-Id` per browser tab.
 - SQL cells: the composer has Ask / SQL modes. Reads run directly; writes show a dry-run preview (rows affected of total, sample of rows before, warnings, whether undo is possible, expiry countdown), then Confirm or Reject; dangerous changes need the table name typed; executed changes can be undone from the cell (D30).
 - "Edit as SQL" and "Save query" on answered questions; "Save query" on SQL reads.
+- Side panel with tabs: Schema, History, Versions, Saved.
+  - History: the user's own audit entries for the datasource, filterable by action and status, paged; an entry expands to its SQL, details and before/after diff, and offers Undo where the server allows it.
+  - Versions: every version of every table (action, rows, quality score); a version opens its change report.
+  - Saved: saved queries with their last re-check status (ok / changed / broken) and error; run, rename, edit SQL, delete.
+- Change reports: summary, rows and quality before → after, column changes including probable renames, data findings, the user's affected queries with suggested fixes ("Apply fix" updates a saved query), and recommendations that open as SQL cells.
 - Frontend tests with Vitest (`npm test`): SSE parsing, stream handling, client errors.
 
 ### Fixed (Phase 5)

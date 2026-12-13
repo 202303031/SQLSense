@@ -101,3 +101,15 @@ export async function changeAction(datasourceId: string, cellId: string, action:
     await invalidateAfterChange();
   }
 }
+
+/** Undo a change outside a notebook cell (history, re-upload). Returns the error message, or null. */
+export async function undoChange(changeId: string): Promise<string | null> {
+  try {
+    await api.sql.undo(changeId);
+    return null;
+  } catch (err) {
+    return errorMessage(err);
+  } finally {
+    await invalidateAfterChange();
+  }
+}
