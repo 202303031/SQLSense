@@ -79,6 +79,8 @@ class FakeLLM:
         self.calls: list[str] = []
 
     def _default(self, prompt: str) -> str:
+        if "<document>" in prompt:
+            return "Refunds are paid within five working days [p. 3]."
         if "data-dictionary" in prompt:
             return "A table of employees and their salaries."
         if "Write one SQL query" in prompt or "Fix it" in prompt:

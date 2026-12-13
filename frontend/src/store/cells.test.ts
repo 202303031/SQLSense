@@ -5,7 +5,7 @@ import { applyStreamEvent, finishStream, newCell } from './cells';
 const ts = '2026-12-13T00:00:00Z';
 const answer: AnswerPayload = {
   columns: ['n'], rows: [[1]], sql: 'SELECT 1 AS n', truncated: false, truncated_reason: null,
-  explanation: 'one', total_ms: 5, tokens: {}, model_used: 'fake/test',
+  explanation: 'one', total_ms: 5, tokens: {}, model_used: 'fake/test', kind: 'sql', sources: [],
 };
 
 function run(events: QuerySSEEvent[]) {

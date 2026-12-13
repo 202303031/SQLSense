@@ -22,7 +22,7 @@ describe('consumeStream', () => {
       yield { step: 'understand', status: 'running', ts };
       yield { step: 'answer', status: 'completed', ts, payload: {
         columns: ['a'], rows: [[1]], sql: 'SELECT 1 AS a', truncated: false, truncated_reason: null,
-        explanation: '', total_ms: 1, tokens: {}, model_used: null } };
+        explanation: '', total_ms: 1, tokens: {}, model_used: null, kind: 'sql', sources: [] } };
     }
     await consumeStream('ds', get().id, events());
     expect(get().status).toBe('done');

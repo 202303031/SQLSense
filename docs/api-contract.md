@@ -97,15 +97,23 @@ them ends the stream; a stream that ends with neither was cut off.
 
 | Step | Payload |
 |------|---------|
-| `understand` | `{relevant_tables: string[]}` |
+| `understand` | `{relevant_tables: string[], route: "sql" \| "document", passages: number}` |
 | `generate` | `{sql: string}` |
 | `validate` | `{ok: boolean, reason?: string}` |
 | `execute` | `{row_count: number, duration_ms: number, db_error?: string}` |
 | `repair` | `{attempt: number, db_error: string, new_sql: string}` |
-| `answer` | `{columns, rows, sql, truncated, truncated_reason, explanation, total_ms, tokens, model_used}` |
+| `answer_document` | (only `running`; its result is the `answer` event) |
+| `answer` | `{columns, rows, sql, truncated, truncated_reason, explanation, total_ms, tokens, model_used, kind, sources}` |
 | `error` | `{message, stage, status_code?}` (`stage: "busy"`, `status_code: 429` when too many queries run) |
 
 `truncated_reason` is `row_limit`, `max_result_bytes` or `max_cell_chars`.
+
+A datasource made from a PDF also has text. `understand` compares the question's nearest table
+with its nearest text passage (`agent.document_route_margin`); `route: "document"` (or a
+datasource without tables) skips `generate`…`execute` and runs `answer_document`. Its `answer`
+has `kind: "document"`, empty `sql`, `columns` and `rows`, an `explanation` that cites pages as
+`[p. N]`, and `sources: [{page, text, ocr}]`, the passages it drew on. Without an LLM the
+explanation says so and the sources are the answer. SQL answers have `kind: "sql"`, `sources: []`.
 
 ## Type definitions
 

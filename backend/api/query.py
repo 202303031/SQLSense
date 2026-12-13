@@ -19,7 +19,7 @@ from .schemas import QueryRequest, QueryRun as QueryRunSchema
 
 router = APIRouter(prefix="/api/query", tags=["query"])
 
-NODES = {"understand", "generate", "validate", "execute", "repair", "answer", "fail"}
+NODES = {"understand", "generate", "validate", "execute", "repair", "answer", "answer_document", "fail"}
 
 
 def _now() -> str:
@@ -53,7 +53,8 @@ async def get_history(
 
 def _node_payload(node: str, out: dict[str, Any]) -> dict[str, Any]:
     if node == "understand":
-        return {"relevant_tables": out.get("relevant_tables", [])}
+        return {"relevant_tables": out.get("relevant_tables", []), "route": out.get("route", "sql"),
+                "passages": len(out.get("passages") or [])}
     if node == "generate":
         return {"sql": out.get("sql", "")}
     if node == "validate":
@@ -95,13 +96,15 @@ async def run_query(
                     yield sse({"step": node, "status": "running", "ts": _now()})
                     continue
                 out = ev["data"].get("output")
-                if not isinstance(out, dict) or node in ("answer", "fail"):
+                if not isinstance(out, dict) or node in ("answer", "answer_document", "fail"):
                     continue
                 yield sse({"step": node, "status": "completed", "payload": _node_payload(node, out), "ts": _now()})
 
             if not isinstance(final, dict):
                 raise RuntimeError("the agent finished without a final state")
             failed = bool(final.get("failure_stage"))
+            kind = final.get("route") or "sql"
+            sources = final.get("sources") or []
             sql = final.get("validated_sql") or final.get("sql") or ""
             total_ms = sum(final.get("timings_ms", {}).values())
             if failed:
@@ -113,18 +116,27 @@ async def run_query(
                     "truncated": final.get("truncated", False), "truncated_reason": final.get("truncated_reason"),
                     "explanation": final.get("explanation", ""), "total_ms": total_ms,
                     "tokens": final.get("tokens", {}), "model_used": final.get("model_used"),
+                    "kind": kind, "sources": sources,
                 }})
 
             first_sql = next((r["previous_sql"] for r in final.get("repair_log", [])[:1]), None) or sql
-            await audit.record(
-                user_id=user_id, action_type="nl_query", session_id=x_session_id, datasource_id=req.datasource_id,
-                original_nl_request=req.question, generated_sql=first_sql, final_sql_executed=sql if not failed else None,
-                statement_class="READ", target_table=final.get("relevant_tables"),
-                rows_affected=final.get("row_count") if not failed else None,
-                status="failed" if failed else "executed",
-                error=final.get("explanation") if failed else None, duration_ms=total_ms,
-                model_used=final.get("model_used"),
-            )
+            if kind == "document":  # no SQL ran: log which pages the answer drew on
+                await audit.record(
+                    user_id=user_id, action_type="nl_query", session_id=x_session_id, datasource_id=req.datasource_id,
+                    original_nl_request=req.question, status="executed", duration_ms=total_ms,
+                    model_used=final.get("model_used"),
+                    plan_json={"route": "document", "pages": [src["page"] for src in sources]},
+                )
+            else:
+                await audit.record(
+                    user_id=user_id, action_type="nl_query", session_id=x_session_id, datasource_id=req.datasource_id,
+                    original_nl_request=req.question, generated_sql=first_sql, final_sql_executed=sql if not failed else None,
+                    statement_class="READ", target_table=final.get("relevant_tables"),
+                    rows_affected=final.get("row_count") if not failed else None,
+                    status="failed" if failed else "executed",
+                    error=final.get("explanation") if failed else None, duration_ms=total_ms,
+                    model_used=final.get("model_used"),
+                )
             async with AsyncSessionLocal() as session:
                 session.add(QueryRun(
                     id=str(uuid.uuid4()), datasource_id=req.datasource_id, question=req.question,
@@ -133,6 +145,7 @@ async def run_query(
                         "model_used": final.get("model_used"), "columns": final.get("columns", []),
                         "row_count": final.get("row_count", 0), "explanation": final.get("explanation", ""),
                         "total_ms": total_ms, "repair_log": final.get("repair_log", []),
+                        "kind": kind, "sources": sources,
                     }),
                 ))
                 await session.commit()

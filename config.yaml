@@ -14,6 +14,10 @@ llm:
 
 agent:
   top_k_tables: 5
+  top_k_passages: 5             # document chunks given to a document answer
+  # A question goes to the document path when its nearest text chunk is closer (cosine
+  # distance) than its nearest table by more than this; datasources without tables always do.
+  document_route_margin: 0.05
   max_repair_attempts: 3
   row_limit: 1000
   query_timeout_seconds: 10

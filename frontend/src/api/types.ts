@@ -126,6 +126,16 @@ export interface AnswerPayload {
   total_ms: number;
   tokens: Record<string, number>;
   model_used: string | null;
+  /** `document`: answered from a PDF's text; `sources` are the passages, `sql`, `columns`, `rows` empty. */
+  kind: 'sql' | 'document';
+  sources: DocumentSource[];
+}
+
+/** A passage of a PDF a document answer drew on (text cut at 600 characters). */
+export interface DocumentSource {
+  page: number;
+  text: string;
+  ocr: boolean;
 }
 
 export interface ErrorPayload {
@@ -134,7 +144,11 @@ export interface ErrorPayload {
   status_code?: number;
 }
 
-export type SSEEventUnderstand = StepEvent<'understand', { relevant_tables: string[] }>;
+export type SSEEventUnderstand = StepEvent<'understand', {
+  relevant_tables: string[];
+  route: 'sql' | 'document';
+  passages: number;
+}>;
 export type SSEEventGenerate = StepEvent<'generate', { sql: string }>;
 export type SSEEventValidate = StepEvent<'validate', { ok: boolean; reason?: string | null }>;
 export type SSEEventExecute = StepEvent<'execute', { row_count: number; duration_ms: number; db_error?: string | null }>;

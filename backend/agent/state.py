@@ -10,6 +10,8 @@ class AgentState(TypedDict):
     # understand
     relevant_tables: List[str]
     ddl_context: str
+    route: str                          # 'sql' | 'document' (D33)
+    passages: List[Dict[str, Any]]      # document chunks for the question: {page, text, ocr, distance}
 
     # generate / validate
     sql: Optional[str]
@@ -31,6 +33,7 @@ class AgentState(TypedDict):
 
     # output
     explanation: Optional[str]
+    sources: List[Dict[str, Any]]       # document answers: the passages shown as citations
     failure_stage: Optional[str]
 
     # telemetry
