@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import text
-from passlib.context import CryptContext
+import bcrypt
 from datetime import datetime, timedelta
 import jwt
 import os
@@ -14,9 +14,18 @@ from .schemas import AuthResponse, RegisterRequest, LoginRequest, User as UserSc
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 SECRET_KEY = os.environ.get("JWT_SECRET", "super-secret-key-for-dev")
 ALGORITHM = "HS256"
+
+
+def hash_password(password: str) -> str:
+    """Hash a password with bcrypt, truncating to bcrypt's 72-byte limit."""
+    return bcrypt.hashpw(password.encode("utf-8")[:72], bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_password(password: str, hashed_password: str) -> bool:
+    """Verify a plaintext password against a stored bcrypt hash."""
+    return bcrypt.checkpw(password.encode("utf-8")[:72], hashed_password.encode("utf-8"))
 
 def create_access_token(data: dict):
     to_encode = data.copy()
@@ -32,7 +41,7 @@ async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
         
     user_id = str(uuid.uuid4())
     schema_name = f"u_{user_id.replace('-', '')}"
-    hashed_pwd = pwd_context.hash(req.password)
+    hashed_pwd = hash_password(req.password)
     
     # Initialize Postgres schema and isolated read-only role for this user
     role_name = f"{schema_name}_ro"
@@ -71,7 +80,7 @@ async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(User).where(User.email == req.email))
     user = result.scalars().first()
     
-    if not user or not pwd_context.verify(req.password, user.hashed_password):
+    if not user or not verify_password(req.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
