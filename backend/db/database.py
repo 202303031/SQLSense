@@ -1,14 +1,13 @@
-import os
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base
 
-# In a real app this would come from a config or env var, using a local dev string here.
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql+psycopg://localhost/sqlsense")
+from backend.core.config import get_settings
 
-engine = create_async_engine(DATABASE_URL, echo=False)
+engine = create_async_engine(get_settings().database_url, echo=False, pool_pre_ping=True)
 AsyncSessionLocal = async_sessionmaker(bind=engine, expire_on_commit=False)
 
 Base = declarative_base()
+
 
 async def get_db():
     async with AsyncSessionLocal() as session:

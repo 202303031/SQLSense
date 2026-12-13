@@ -1,53 +1,111 @@
-import os
-import yaml
+"""LLM access with an ordered fallback chain.
+
+Every LLM call in the app goes through `acompletion`. Tests replace it with a fake
+(see tests/conftest.py), so nothing else should import litellm directly.
+"""
+from __future__ import annotations
+
 import asyncio
+import logging
 import time
-import litellm
 from typing import Any
 
-# Load config once
-config_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "config.yaml")
-with open(config_path, "r") as f:
-    config = yaml.safe_load(f)
+import litellm
 
-LLM_CONFIG = config.get("llm", {})
-MODEL_CHAIN = LLM_CONFIG.get("model_chain", [])
-MAX_RETRIES = LLM_CONFIG.get("max_retries", 4)
-BASE_BACKOFF = LLM_CONFIG.get("base_backoff_s", 1.0)
-TIMEOUT = LLM_CONFIG.get("request_timeout_s", 60)
+from backend.core.config import cfg, get_settings
 
-async def acompletion(*args, fallback_enabled: bool = True, **kwargs) -> Any:
+log = logging.getLogger(__name__)
+litellm.suppress_debug_info = True
+
+# Errors that will not go away by retrying the same model: skip to the next model.
+FATAL_FOR_MODEL = (
+    litellm.NotFoundError,
+    litellm.AuthenticationError,
+    litellm.PermissionDeniedError,
+    litellm.BadRequestError,
+)
+
+
+class LLMUnavailable(RuntimeError):
+    """No model in the chain produced a response."""
+
+
+def _provider_key(model: str) -> tuple[bool, dict[str, Any]]:
+    """Return (usable, extra kwargs) for a model based on configured credentials."""
+    s = get_settings()
+    provider = model.split("/", 1)[0]
+    if provider == "gemini":
+        return bool(s.google_api_key), {"api_key": s.google_api_key}
+    if provider == "groq":
+        return bool(s.groq_api_key), {"api_key": s.groq_api_key}
+    if provider == "anthropic":
+        return bool(s.anthropic_api_key), {"api_key": s.anthropic_api_key}
+    if provider == "ollama":
+        return bool(s.ollama_api_base), {"api_base": s.ollama_api_base}
+    return True, {}
+
+
+def available_models() -> list[str]:
+    return [m for m in cfg("llm", "model_chain", default=[]) if _provider_key(m)[0]]
+
+
+async def acompletion(messages: list[dict[str, str]], **kwargs: Any) -> Any:
+    """Call the first healthy model in the chain.
+
+    Transient errors (rate limits, 5xx, timeouts) move on to the next model and, after a
+    full pass, back off and try the chain again. Permanent errors (unknown model, bad key)
+    drop that model for the rest of this call. The response gets `_meta_model_used`,
+    `_meta_attempt_count` and `_meta_wall_time` attributes.
     """
-    Wraps litellm.acompletion to provide fallback chaining and retries.
-    If fallback_enabled is True, it will attempt each model in MODEL_CHAIN in order.
-    Retries apply across the whole chain.
-    """
-    chain = MODEL_CHAIN if fallback_enabled and MODEL_CHAIN else [kwargs.get("model", MODEL_CHAIN[0] if MODEL_CHAIN else "gpt-4o-mini")]
+    kwargs.pop("model", None)  # model choice belongs to config, not call sites
+    chain = available_models()
+    if not chain:
+        raise LLMUnavailable("No LLM configured: set GOOGLE_API_KEY, GROQ_API_KEY, ANTHROPIC_API_KEY or OLLAMA_API_BASE")
 
-    start_time = time.time()
-    
-    for attempt in range(1, MAX_RETRIES + 1):
-        model_idx = (attempt - 1) % len(chain)
-        model = chain[model_idx]
-        kwargs["model"] = model
-        
-        try:
-            response = await asyncio.wait_for(
-                litellm.acompletion(*args, **kwargs),
-                timeout=TIMEOUT
-            )
-            
-            # Attach metadata directly to the litellm ModelResponse object
-            response._meta_model_used = model
-            response._meta_attempt_count = attempt
-            response._meta_wall_time = time.time() - start_time
-            return response
-            
-        except Exception as e:
-            if attempt == MAX_RETRIES:
-                raise e
-            
-            sleep_time = BASE_BACKOFF * (2 ** (attempt - 1))
-            await asyncio.sleep(sleep_time)
+    passes = int(cfg("llm", "max_retries", default=3))
+    backoff = float(cfg("llm", "base_backoff_s", default=1.0))
+    timeout = float(cfg("llm", "request_timeout_s", default=60))
+    dead: set[str] = set()
+    errors: list[str] = []
+    attempt = 0
+    start = time.monotonic()
 
-    raise Exception("Failed to get completion")
+    for p in range(passes):
+        for model in chain:
+            if model in dead:
+                continue
+            attempt += 1
+            _, extra = _provider_key(model)
+            try:
+                resp = await asyncio.wait_for(
+                    litellm.acompletion(model=model, messages=messages, **extra, **kwargs),
+                    timeout=timeout,
+                )
+            except FATAL_FOR_MODEL as e:
+                dead.add(model)
+                errors.append(f"{model}: {type(e).__name__}: {str(e)[:200]}")
+                log.warning("LLM model %s unusable, skipping: %s", model, e)
+                continue
+            except Exception as e:  # transient
+                errors.append(f"{model}: {type(e).__name__}: {str(e)[:200]}")
+                log.warning("LLM model %s failed (transient): %s", model, e)
+                continue
+            resp._meta_model_used = model
+            resp._meta_attempt_count = attempt
+            resp._meta_wall_time = time.monotonic() - start
+            return resp
+        if len(dead) == len(chain):
+            break
+        if p < passes - 1:
+            await asyncio.sleep(backoff * (2**p))
+
+    raise LLMUnavailable("All models failed:\n" + "\n".join(errors[-len(chain) * 2 :]))
+
+
+def text_of(resp: Any) -> str:
+    return (resp.choices[0].message.content or "").strip()
+
+
+def tokens_of(resp: Any) -> int:
+    usage = getattr(resp, "usage", None)
+    return int(getattr(usage, "total_tokens", 0) or 0)

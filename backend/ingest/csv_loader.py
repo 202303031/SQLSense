@@ -1,49 +1,104 @@
-import pandas as pd
-from sqlalchemy.ext.asyncio import AsyncEngine
-from sqlalchemy import text
-import re
+"""Load an uploaded CSV into the owner's Postgres schema."""
+from __future__ import annotations
 
-async def ingest_csv(file_path: str, table_name: str, schema_name: str, engine: AsyncEngine):
-    """
-    Ingests a CSV file into the given Postgres schema.
-    Uses pandas to chunk and infer types, then writes to SQL.
-    """
-    # Clean table name
-    clean_table_name = re.sub(r'[^a-zA-Z0-9_]', '_', table_name.lower())
-    
-    # Read the first chunk to get columns
-    df_preview = pd.read_csv(file_path, nrows=5)
-    
-    # Clean column names (lowercase, replace spaces/special chars with _)
-    def clean_col(c):
-        return re.sub(r'[^a-zA-Z0-9_]', '_', str(c).strip().lower())
-        
-    df_preview.columns = [clean_col(c) for c in df_preview.columns]
-    
-    # Actually stream and ingest
-    chunk_size = 10000
-    is_first = True
-    
+import re
+from dataclasses import dataclass
+from typing import BinaryIO
+
+import pandas as pd
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from backend.core.config import cfg
+
+IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+CHUNK_ROWS = 10_000
+
+
+class IngestError(ValueError):
+    pass
+
+
+@dataclass
+class IngestResult:
+    table_name: str
+    row_count: int
+    columns: list[str]
+
+
+def clean_identifier(raw: str, fallback: str = "col") -> str:
+    """Lowercase, replace non [a-z0-9_] with _, avoid leading digits, cap at 63 chars."""
+    name = re.sub(r"[^a-z0-9_]", "_", str(raw).strip().lower())
+    name = re.sub(r"_+", "_", name).strip("_") or fallback
+    if name[0].isdigit():
+        name = f"{fallback}_{name}"
+    return name[:63]
+
+
+def dedupe_columns(cols: list[str]) -> list[str]:
+    seen: dict[str, int] = {}
+    out = []
+    for c in cols:
+        base = clean_identifier(c)
+        n = seen.get(base, 0)
+        seen[base] = n + 1
+        out.append(base if n == 0 else f"{base}_{n + 1}"[:63])
+    return out
+
+
+def assert_identifier(name: str) -> str:
+    if not IDENT_RE.match(name):
+        raise IngestError(f"Unsafe identifier: {name!r}")
+    return name
+
+
+async def unique_table_name(engine: AsyncEngine, schema_name: str, wanted: str) -> str:
+    base = clean_identifier(wanted, fallback="t")
+    async with engine.connect() as conn:
+        rows = await conn.execute(
+            text("SELECT table_name FROM information_schema.tables WHERE table_schema = :s"),
+            {"s": schema_name},
+        )
+        existing = {r[0] for r in rows}
+    name, i = base, 2
+    while name in existing:
+        name = f"{base[:58]}_{i}"
+        i += 1
+    return name
+
+
+async def ingest_csv(fileobj: BinaryIO, table_name: str, schema_name: str, engine: AsyncEngine) -> IngestResult:
+    """Stream the CSV into `schema_name.table_name` in chunks, inside one transaction."""
+    assert_identifier(schema_name)
+    assert_identifier(table_name)
+    max_cols = int(cfg("ingest", "max_columns", default=200))
+
+    try:
+        reader = pd.read_csv(fileobj, chunksize=CHUNK_ROWS)
+        first = next(reader)
+    except (pd.errors.EmptyDataError, StopIteration):
+        raise IngestError("The CSV file is empty")
+    except (pd.errors.ParserError, UnicodeDecodeError) as e:
+        raise IngestError(f"Could not parse CSV: {e}")
+
+    if len(first.columns) > max_cols:
+        raise IngestError(f"CSV has {len(first.columns)} columns; the limit is {max_cols}")
+    columns = dedupe_columns(list(first.columns))
+
+    total = 0
+
+    def write(sync_conn) -> None:
+        nonlocal total
+        chunk, if_exists = first, "fail"
+        while chunk is not None:
+            chunk.columns = columns
+            chunk.to_sql(table_name, sync_conn, schema=schema_name, if_exists=if_exists,
+                         index=False, method="multi", chunksize=1000)
+            total += len(chunk)
+            if_exists = "append"
+            chunk = next(reader, None)
+
     async with engine.begin() as conn:
-        # Create schema if it somehow doesn't exist (though it should be created on user registration)
-        await conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema_name}"))
-        
-        # We need to run pandas to_sql synchronously, so we use run_sync
-        def write_to_db(connection):
-            for chunk in pd.read_csv(file_path, chunksize=chunk_size):
-                chunk.columns = [clean_col(c) for c in chunk.columns]
-                # If first chunk, replace table. Otherwise append.
-                if_exists = 'replace' if is_first else 'append'
-                
-                chunk.to_sql(
-                    name=clean_table_name,
-                    con=connection,
-                    schema=schema_name,
-                    if_exists=if_exists,
-                    index=False,
-                    method='multi' # faster insertion
-                )
-                
-        await conn.run_sync(write_to_db)
-        
-    return clean_table_name
+        await conn.run_sync(write)
+
+    return IngestResult(table_name=table_name, row_count=total, columns=columns)

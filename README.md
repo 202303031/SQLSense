@@ -191,21 +191,12 @@ _To be filled in Phase 4._
 ## Setup
 
 ```bash
-# 1. Start services
-docker-compose up -d
-
-# 2. Backend
-cd backend
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-alembic upgrade head
-uvicorn api.main:app --reload
-
-# 3. Frontend
-cd frontend
-npm install
-npm run dev
+cp .env.example .env      # add at least one LLM key and a JWT_SECRET
+make dev                  # installs deps, starts Postgres, migrates, runs API (:8000) + web (:5173)
+make test                 # test suite (fake LLM, needs `make db`)
 ```
+
+Requires Python 3.12 (via `uv`), Node 20+, and Docker.
 
 ## Evaluation Results
 

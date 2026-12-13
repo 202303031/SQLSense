@@ -21,6 +21,7 @@ class AgentState(TypedDict):
     rows: List[List[Any]]
     row_count: int
     db_error: Optional[str]
+    last_error_stage: Optional[str]   # 'validate' | 'execute'
 
     # repair
     repair_attempts: int

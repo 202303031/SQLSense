@@ -1,41 +1,23 @@
-"""Tests for agent graph routing logic."""
-
-from __future__ import annotations
-
-from backend.agent.graph import (
-    route_after_validate,
-    route_after_execute,
-    route_after_repair,
-    MAX_REPAIR_ATTEMPTS,
-)
-from backend.agent.state import AgentState
+from backend.agent.graph import MAX_REPAIR_ATTEMPTS, route_after_execute, route_after_validate
 
 
-def test_route_after_validate_ok():
-    state = {"validation_error": None}
-    assert route_after_validate(state) == "execute"
+def test_validate_ok_goes_to_execute():
+    assert route_after_validate({"validation_error": None}) == "execute"
 
 
-def test_route_after_validate_error():
-    state = {"validation_error": "bad SQL"}
-    assert route_after_validate(state) == "repair"
+def test_validate_error_goes_to_repair_while_attempts_remain():
+    assert route_after_validate({"validation_error": "bad", "repair_attempts": 0}) == "repair"
+    assert route_after_validate({"validation_error": "bad", "repair_attempts": MAX_REPAIR_ATTEMPTS - 1}) == "repair"
 
 
-def test_route_after_execute_ok():
-    state = {"db_error": None}
-    assert route_after_execute(state) == "answer"
+def test_validate_error_fails_when_attempts_exhausted():
+    assert route_after_validate({"validation_error": "bad", "repair_attempts": MAX_REPAIR_ATTEMPTS}) == "fail"
 
 
-def test_route_after_execute_error():
-    state = {"db_error": "relation does not exist"}
-    assert route_after_execute(state) == "repair"
+def test_execute_ok_goes_to_answer():
+    assert route_after_execute({"db_error": None}) == "answer"
 
 
-def test_route_after_repair_retry():
-    state = {"repair_attempts": 1}
-    assert route_after_repair(state) == "generate"
-
-
-def test_route_after_repair_exhausted():
-    state = {"repair_attempts": MAX_REPAIR_ATTEMPTS}
-    assert route_after_repair(state) == "fail"
+def test_execute_error_routes_like_validate():
+    assert route_after_execute({"db_error": "boom", "repair_attempts": 1}) == "repair"
+    assert route_after_execute({"db_error": "boom", "repair_attempts": MAX_REPAIR_ATTEMPTS}) == "fail"

@@ -1,27 +1,24 @@
-# SQLSense configuration
-# All model and agent settings live here. No model-related values are hardcoded in Python.
+# SQLSense runtime configuration. Secrets live in .env, never here.
 
 llm:
+  # Tried in order. Models whose provider key is missing are skipped.
+  # Verify names against the live providers with: make check-models
   model_chain:
     - gemini/gemini-3.1-flash-lite
-    - groq/qwen/qwen3.6-27b
+    - groq/openai/gpt-oss-120b
+    - anthropic/claude-haiku-5-5
     - ollama/qwen2.5-coder:7b
-  max_retries: 4
+  max_retries: 3          # passes over the chain for transient errors (429/5xx/timeouts)
   base_backoff_s: 1.0
   request_timeout_s: 60
 
 agent:
-  # Number of tables returned by the understand node (pgvector similarity search)
   top_k_tables: 5
-  # Maximum repair attempts before the agent gives up
   max_repair_attempts: 3
-  # Maximum rows returned in a query result
   row_limit: 1000
-  # Postgres statement_timeout for agent-issued queries
   query_timeout_seconds: 10
 
 embedding:
-  # Local model, no API key needed
   model: "all-MiniLM-L6-v2"
 
 ingest:

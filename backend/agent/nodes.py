@@ -1,315 +1,213 @@
 import time
-import json
-from typing import Dict, Any, List
-from backend.core.llm import acompletion
+from typing import List
+
 import sqlglot
 import sqlglot.expressions as exp
-from sqlalchemy import text
-from sqlalchemy.future import select
+from sqlalchemy import select, text
 
 from backend.agent.state import AgentState
+from backend.core.config import cfg
+from backend.core.llm import acompletion, text_of, tokens_of
 from backend.db.database import AsyncSessionLocal
-from backend.db.models import TableEmbedding
 from backend.db.isolation import get_isolated_session
-from backend.ingest.describe import embedder
+from backend.db.models import TableEmbedding
+from backend.ingest.describe import embed
 
-# Use the config model or fallback
-MODEL = "gpt-4o-mini"
 MAX_ROWS_CONTEXT = 5
+
+
+def _ms(start: float) -> int:
+    return int((time.time() - start) * 1000)
+
+
+def _strip_fences(sql: str) -> str:
+    sql = sql.strip()
+    if sql.startswith("```"):
+        sql = sql.split("\n", 1)[1] if "\n" in sql else sql[3:]
+    if sql.endswith("```"):
+        sql = sql[:-3]
+    return sql.strip().rstrip(";").strip()
+
 
 async def get_table_ddl(schema_name: str, table_names: List[str]) -> str:
     if not table_names:
         return ""
-    
     async with AsyncSessionLocal() as db:
-        # Get columns for these tables
-        query = text(f"""
-            SELECT table_name, column_name, data_type 
-            FROM information_schema.columns 
-            WHERE table_schema = '{schema_name}' AND table_name = ANY(:tables)
-        """)
-        result = await db.execute(query, {"tables": table_names})
+        result = await db.execute(
+            text("""
+                SELECT table_name, column_name, data_type
+                FROM information_schema.columns
+                WHERE table_schema = :schema AND table_name = ANY(:tables)
+                ORDER BY table_name, ordinal_position
+            """),
+            {"schema": schema_name, "tables": table_names},
+        )
         rows = result.fetchall()
-        
-    tables_map = {}
-    for r in rows:
-        tname = r[0]
-        cname = r[1]
-        ctype = r[2]
-        if tname not in tables_map:
-            tables_map[tname] = []
-        tables_map[tname].append(f"{cname} {ctype}")
-        
-    ddl_blocks = []
-    for tname, cols in tables_map.items():
-        ddl_blocks.append(f"CREATE TABLE {tname} (\n  " + ",\n  ".join(cols) + "\n);")
-        
-    return "\n\n".join(ddl_blocks)
+    tables: dict[str, list[str]] = {}
+    for tname, cname, ctype in rows:
+        tables.setdefault(tname, []).append(f"{cname} {ctype}")
+    return "\n\n".join(
+        f"CREATE TABLE {t} (\n  " + ",\n  ".join(cols) + "\n);" for t, cols in tables.items()
+    )
 
 
 async def understand(state: AgentState) -> dict:
-    question = state["question"]
-    datasource_id = state["datasource_id"]
-    schema_name = state["schema_name"]
-    
-    start_time = time.time()
-    
-    # 1. Embed question
-    q_emb = embedder.encode(question).tolist()
-    
-    # 2. Similarity search in pgvector
+    start = time.time()
+    top_k = int(cfg("agent", "top_k_tables", default=5))
     async with AsyncSessionLocal() as db:
-        # Get top 5 relevant tables
-        stmt = select(TableEmbedding).where(TableEmbedding.datasource_id == datasource_id).order_by(
-            TableEmbedding.embedding.cosine_distance(q_emb)
-        ).limit(5)
-        
-        result = await db.execute(stmt)
-        tables = result.scalars().all()
-        
-    relevant_tables = [t.table_name for t in tables]
-    
-    # 3. Get DDL
-    ddl_context = await get_table_ddl(schema_name, relevant_tables)
-    
-    ms = int((time.time() - start_time) * 1000)
-    
+        base = select(TableEmbedding).where(TableEmbedding.datasource_id == state["datasource_id"])
+        q_emb = embed(state["question"])
+        has_vectors = q_emb is not None and (
+            await db.execute(base.where(TableEmbedding.embedding.is_not(None)).limit(1))
+        ).first()
+        if has_vectors:
+            stmt = base.order_by(TableEmbedding.embedding.cosine_distance(q_emb)).limit(top_k)
+        else:  # no embeddings (offline model or old rows): use every table in the datasource
+            stmt = base.limit(top_k)
+        tables = (await db.execute(stmt)).scalars().all()
+
+    relevant = [t.table_name for t in tables]
     return {
-        "relevant_tables": relevant_tables,
-        "ddl_context": ddl_context,
-        "timings_ms": {"understand": ms}
+        "relevant_tables": relevant,
+        "ddl_context": await get_table_ddl(state["schema_name"], relevant),
+        "repair_attempts": 0,
+        "timings_ms": {"understand": _ms(start)},
+        "tokens": {},
     }
 
 
 async def generate(state: AgentState) -> dict:
-    start_time = time.time()
-    
-    prompt = f"""You are a PostgreSQL expert. Write a SQL query to answer the user's question.
-    
+    start = time.time()
+    prompt = f"""You are a PostgreSQL expert. Write one SQL query that answers the user's question.
+
 Schema:
 {state['ddl_context']}
 
 Question: {state['question']}
 
-Return ONLY valid PostgreSQL code. Do not wrap in ```sql markdown tags. Just the raw SQL string.
-"""
-    
-    response = await acompletion(
-        model=MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.1
-    )
-    
-    sql = response.choices[0].message.content.strip()
-    
-    # Clean markdown if the model hallucinates it
-    if sql.startswith("```sql"):
-        sql = sql[6:]
-    if sql.startswith("```"):
-        sql = sql[3:]
-    if sql.endswith("```"):
-        sql = sql[:-3]
-    sql = sql.strip()
-    
-    ms = int((time.time() - start_time) * 1000)
-    tokens = response.usage.total_tokens
-    
+Return only the raw PostgreSQL query, no markdown and no explanation."""
+    resp = await acompletion(messages=[{"role": "user", "content": prompt}], temperature=0.1)
     return {
-        "sql": sql, 
-        "validation_error": None, 
+        "sql": _strip_fences(text_of(resp)),
+        "validation_error": None,
         "db_error": None,
-        "model_used": getattr(response, "_meta_model_used", None),
-        "timings_ms": state.get("timings_ms", {}) | {"generate": ms},
-        "tokens": state.get("tokens", {}) | {"generate": tokens}
+        "model_used": getattr(resp, "_meta_model_used", None),
+        "timings_ms": state.get("timings_ms", {}) | {"generate": _ms(start)},
+        "tokens": state.get("tokens", {}) | {"generate": tokens_of(resp)},
     }
 
 
 async def validate(state: AgentState) -> dict:
-    start_time = time.time()
-    sql = state["sql"]
-    
+    start = time.time()
     try:
-        # Parse using Postgres dialect
-        parsed = sqlglot.parse_one(sql, read="postgres")
-        
-        # 1. Reject DDL/DML
+        parsed = sqlglot.parse_one(state["sql"], read="postgres")
         if not isinstance(parsed, (exp.Select, exp.Union)):
             raise ValueError("Query must be a SELECT statement.")
-            
-        # 2. Check table references
-        used_tables = set(t.name for t in parsed.find_all(exp.Table))
-        allowed_tables = set(state["relevant_tables"])
-        
-        for t in used_tables:
-            if t not in allowed_tables:
-                # We can be lenient, or strict. The prompt says "references a table outside the retrieved set".
-                # But sometimes LLM might use CTEs which show up as tables. 
-                # Let's just be careful. A CTE is usually registered in CTE scope. 
-                # For safety, if a table is not allowed, we just flag it.
-                # Actually, CTEs in sqlglot are aliased. We will just check if `t` is in the known schema tables.
-                # If they select from a table not in allowed_tables, we throw.
-                raise ValueError(f"Table '{t}' is not in the allowed relevant tables list: {list(allowed_tables)}")
-                
-        # 3. Inject LIMIT
-        if not parsed.args.get("limit"):
-            parsed = parsed.limit(1000)
-            
+
+        cte_names = {c.alias_or_name for c in parsed.find_all(exp.CTE)}
+        allowed = set(state.get("relevant_tables", []))
+        for t in parsed.find_all(exp.Table):
+            if t.name not in allowed and t.name not in cte_names:
+                raise ValueError(f"Table '{t.name}' does not exist. Available tables: {sorted(allowed)}")
+
+        if isinstance(parsed, exp.Select) and not parsed.args.get("limit"):
+            parsed = parsed.limit(int(cfg("agent", "row_limit", default=1000)))
         validated_sql = parsed.sql(dialect="postgres")
-        
-        # 4. EXPLAIN dry run
+
         session = await get_isolated_session(state["schema_name"])
         try:
             await session.execute(text(f"EXPLAIN {validated_sql}"))
         except Exception as db_err:
-            raise ValueError(f"Database validation failed: {str(db_err)}")
+            raise ValueError(f"Database validation failed: {getattr(db_err, 'orig', db_err)}")
         finally:
             await session.close()
-            
-        ms = int((time.time() - start_time) * 1000)
-        return {
-            "validated_sql": validated_sql,
-            "validation_error": None,
-            "timings_ms": state.get("timings_ms", {}) | {"validate": ms}
-        }
-        
+
+        return {"validated_sql": validated_sql, "validation_error": None,
+                "timings_ms": state.get("timings_ms", {}) | {"validate": _ms(start)}}
     except Exception as e:
-        ms = int((time.time() - start_time) * 1000)
-        return {
-            "validation_error": str(e),
-            "timings_ms": state.get("timings_ms", {}) | {"validate": ms}
-        }
+        return {"validation_error": str(e), "last_error_stage": "validate",
+                "timings_ms": state.get("timings_ms", {}) | {"validate": _ms(start)}}
 
 
 async def execute(state: AgentState) -> dict:
-    start_time = time.time()
-    sql = state["validated_sql"]
-    schema_name = state["schema_name"]
-    
-    session = await get_isolated_session(schema_name)
+    start = time.time()
+    session = await get_isolated_session(state["schema_name"])
     try:
-        result = await session.execute(text(sql))
+        result = await session.execute(text(state["validated_sql"]))
         columns = list(result.keys())
         rows = [list(r) for r in result.fetchall()]
-        
-        ms = int((time.time() - start_time) * 1000)
-        return {
-            "columns": columns,
-            "rows": rows,
-            "row_count": len(rows),
-            "db_error": None,
-            "timings_ms": state.get("timings_ms", {}) | {"execute": ms}
-        }
+        return {"columns": columns, "rows": rows, "row_count": len(rows), "db_error": None,
+                "timings_ms": state.get("timings_ms", {}) | {"execute": _ms(start)}}
     except Exception as e:
-        ms = int((time.time() - start_time) * 1000)
-        return {
-            "db_error": str(e),
-            "timings_ms": state.get("timings_ms", {}) | {"execute": ms}
-        }
+        return {"db_error": str(getattr(e, "orig", e)), "last_error_stage": "execute",
+                "timings_ms": state.get("timings_ms", {}) | {"execute": _ms(start)}}
     finally:
         await session.close()
 
 
 async def repair(state: AgentState) -> dict:
-    start_time = time.time()
-    
+    start = time.time()
     error_msg = state.get("validation_error") or state.get("db_error")
     prev_sql = state.get("validated_sql") or state.get("sql")
-    
-    prompt = f"""You are a PostgreSQL expert. The user's query failed.
-    
+    prompt = f"""You are a PostgreSQL expert. A query failed. Fix it.
+
 Question: {state['question']}
+
 Schema:
 {state['ddl_context']}
 
-Previous SQL:
-```sql
+Failed SQL:
 {prev_sql}
-```
 
 Error: {error_msg}
 
-Please provide the corrected SQL. Return ONLY valid PostgreSQL code. Do not wrap in ```sql markdown tags. Just the raw SQL string.
-"""
-    
-    response = await acompletion(
-        model=MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.1
-    )
-    
-    sql = response.choices[0].message.content.strip()
-    
-    # Clean markdown
-    if sql.startswith("```sql"): sql = sql[6:]
-    if sql.startswith("```"): sql = sql[3:]
-    if sql.endswith("```"): sql = sql[:-3]
-    sql = sql.strip()
-    
-    ms = int((time.time() - start_time) * 1000)
-    tokens = response.usage.total_tokens
-    
-    repair_attempt = state.get("repair_attempts", 0) + 1
-    
-    log_entry = {
-        "attempt": repair_attempt,
-        "stage": "validate" if state.get("validation_error") else "execute",
-        "error": error_msg,
-        "previous_sql": prev_sql,
-        "new_sql": sql
-    }
-    
-    repair_logs = state.get("repair_log", []) + [log_entry]
-    
+Return only the corrected raw PostgreSQL query, no markdown."""
+    resp = await acompletion(messages=[{"role": "user", "content": prompt}], temperature=0.1)
+    sql = _strip_fences(text_of(resp))
+    attempt = state.get("repair_attempts", 0) + 1
     return {
         "sql": sql,
-        "repair_attempts": repair_attempt,
-        "repair_log": repair_logs,
+        "validated_sql": None,
+        "repair_attempts": attempt,
+        "repair_log": state.get("repair_log", []) + [{
+            "attempt": attempt, "stage": state.get("last_error_stage"), "error": error_msg,
+            "previous_sql": prev_sql, "new_sql": sql,
+        }],
         "validation_error": None,
         "db_error": None,
-        "model_used": getattr(response, "_meta_model_used", None),
-        "timings_ms": state.get("timings_ms", {}) | {f"repair_{repair_attempt}": ms},
-        "tokens": state.get("tokens", {}) | {f"repair_{repair_attempt}": tokens}
+        "model_used": getattr(resp, "_meta_model_used", None),
+        "timings_ms": state.get("timings_ms", {}) | {f"repair_{attempt}": _ms(start)},
+        "tokens": state.get("tokens", {}) | {f"repair_{attempt}": tokens_of(resp)},
     }
 
 
 async def answer(state: AgentState) -> dict:
-    start_time = time.time()
-    
-    sample_rows = state.get("rows", [])[:MAX_ROWS_CONTEXT]
-    
+    start = time.time()
     prompt = f"""The user asked: {state['question']}
-    
-The query returned {state.get('row_count', 0)} rows. Here is a sample:
+
+The query returned {state.get('row_count', 0)} rows. Sample:
 Columns: {state.get('columns', [])}
-Rows: {sample_rows}
+Rows: {state.get('rows', [])[:MAX_ROWS_CONTEXT]}
 
-Write a single brief, helpful sentence summarizing the answer to the user's question. Do not include markdown or code.
-"""
-
-    response = await acompletion(
-        model=MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.3
-    )
-    
-    explanation = response.choices[0].message.content.strip()
-    
-    ms = int((time.time() - start_time) * 1000)
-    tokens = response.usage.total_tokens
-    
+Write one short sentence answering the question. No markdown or code."""
+    try:
+        resp = await acompletion(messages=[{"role": "user", "content": prompt}], temperature=0.3)
+        explanation, tokens = text_of(resp), tokens_of(resp)
+    except Exception:  # the rows are the answer; a missing summary must not fail the run
+        explanation, tokens = f"The query returned {state.get('row_count', 0)} rows.", 0
     return {
         "explanation": explanation,
         "failure_stage": None,
-        "model_used": getattr(response, "_meta_model_used", None),
-        "timings_ms": state.get("timings_ms", {}) | {"answer": ms},
-        "tokens": state.get("tokens", {}) | {"answer": tokens}
+        "timings_ms": state.get("timings_ms", {}) | {"answer": _ms(start)},
+        "tokens": state.get("tokens", {}) | {"answer": tokens},
     }
 
 
 async def fail(state: AgentState) -> dict:
-    # We reached MAX_REPAIR_ATTEMPTS
-    stage = "validate" if state.get("validation_error") else "execute"
+    stage = state.get("last_error_stage") or "unknown"
+    err = state.get("validation_error") or state.get("db_error") or ""
     return {
         "failure_stage": stage,
-        "explanation": f"I couldn't generate a valid query after multiple attempts. The last error was in the {stage} stage."
+        "explanation": f"I couldn't produce a working query after {state.get('repair_attempts', 0)} repair attempts. "
+                       f"Last error ({stage}): {err}",
     }

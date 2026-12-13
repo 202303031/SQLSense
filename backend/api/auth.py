@@ -3,19 +3,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import text
 import bcrypt
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import jwt
-import os
 import uuid
 
+from ..core.config import get_settings
 from ..db.database import get_db
 from ..db.models import User
+from .deps import ALGORITHM, get_current_user
 from .schemas import AuthResponse, RegisterRequest, LoginRequest, User as UserSchema
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-SECRET_KEY = os.environ.get("JWT_SECRET", "super-secret-key-for-dev")
-ALGORITHM = "HS256"
 
 
 def hash_password(password: str) -> str:
@@ -29,9 +28,9 @@ def verify_password(password: str, hashed_password: str) -> bool:
 
 def create_access_token(data: dict):
     to_encode = data.copy()
-    expire = datetime.utcnow() + timedelta(days=7)
+    expire = datetime.now(timezone.utc) + timedelta(days=get_settings().jwt_ttl_days)
     to_encode.update({"exp": expire})
-    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return jwt.encode(to_encode, get_settings().jwt_secret, algorithm=ALGORITHM)
 
 @router.post("/register", response_model=AuthResponse)
 async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
@@ -91,3 +90,8 @@ async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
         access_token=token,
         user=UserSchema(id=user.id, email=user.email)
     )
+
+
+@router.get("/me")
+async def me(current_user: User = Depends(get_current_user)):
+    return {"user": UserSchema(id=current_user.id, email=current_user.email)}

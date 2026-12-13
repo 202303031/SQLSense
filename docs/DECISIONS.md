@@ -18,3 +18,29 @@ original breakage).
 ### D4. Drop Langfuse from docker-compose; tracing optional via env
 Langfuse v3 needs ClickHouse, Redis and S3, and the old compose shared the app database.
 Rejected pinning Langfuse v2 (end-of-life). Tracing is opt-in via `LANGSMITH_TRACING`/env.
+
+### D5. Postgres on host port 5433 in docker-compose
+A Postgres.app server already owns 5432 on the dev machine, so `localhost:5432` silently
+hit the wrong server (`role "app_owner" does not exist`). Rejected stopping the local server
+(not ours to touch). Port is overridable with `POSTGRES_PORT`.
+
+### D6. LLM chain: skip dead models instead of retrying them
+Groq retired `qwen/qwen3.6-27b`; the old wrapper spent a retry plus exponential backoff on it
+every call. Now NotFound/Auth/BadRequest drop the model for that call, transient errors
+rotate to the next model, and models without a configured key are skipped. Replaced the
+Groq model with `openai/gpt-oss-120b` (production tier, less churn than preview models).
+`make check-models` verifies names against the providers.
+
+### D7. Repair goes straight back to validation
+The old graph routed `repair -> generate`, which regenerated SQL from scratch and threw the
+repaired query away. Now `repair -> validate`; the attempt cap is checked on every error edge.
+
+### D8. Tests use a fake LLM and a throw-away database
+Deterministic `FakeLLM` (tests/conftest.py) so CI needs no keys and results are stable; a
+`live`-marked test exercises real providers via `make test-live`. The test DB
+(`TEST_DATABASE_URL`) is dropped and re-migrated each session. Per-user roles are cluster-wide
+and are deliberately not cleaned up, so tests can never drop a dev user's role.
+
+### D9. Embeddings degrade instead of failing
+The embedding model loads lazily; if it can't (offline), tables are stored without vectors and
+`understand` falls back to all tables of the datasource. Upload no longer needs network at import.

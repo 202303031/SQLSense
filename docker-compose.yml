@@ -1,35 +1,21 @@
-version: "3.9"
+name: sqlsense
 
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:0.8.0-pg16
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5433}:5432"
     environment:
       POSTGRES_DB: sqlsense
       POSTGRES_USER: app_owner
       POSTGRES_PASSWORD: changeme
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./backend/db/init.sql:/docker-entrypoint-initdb.d/01-init.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U app_owner -d sqlsense"]
-      interval: 5s
+      interval: 2s
       timeout: 5s
-      retries: 5
-
-  langfuse:
-    image: langfuse/langfuse:latest
-    ports:
-      - "3000:3000"
-    environment:
-      DATABASE_URL: postgresql://app_owner:changeme@postgres:5432/sqlsense
-      NEXTAUTH_SECRET: langfuse-secret-change-me
-      NEXTAUTH_URL: http://localhost:3000
-      SALT: langfuse-salt-change-me
-    depends_on:
-      postgres:
-        condition: service_healthy
+      retries: 30
 
 volumes:
   pgdata:

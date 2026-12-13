@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 
@@ -19,6 +19,8 @@ class LoginRequest(BaseModel):
     password: str
 
 class Datasource(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: str
     name: str
     table_count: int
@@ -41,15 +43,24 @@ class PreviewResponse(BaseModel):
 
 class Problem(BaseModel):
     id: str
-    datasource_id: str
     title: str
-    description: str
+    prompt: str
+    schema_: SchemaResponse = Field(alias="schema", serialization_alias="schema")
+    datasource_id: Optional[str] = None
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class AttemptRequest(BaseModel):
+    sql: str
 
 class QueryRequest(BaseModel):
     datasource_id: str
     question: str
 
 class QueryRun(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: str
     datasource_id: str
     question: str
@@ -57,3 +68,9 @@ class QueryRun(BaseModel):
     final_sql: Optional[str] = None
     results: Optional[Dict[str, Any]] = None
     created_at: datetime
+
+    @computed_field
+    @property
+    def sql(self) -> str:
+        """Alias of final_sql; the frontend reads `sql`."""
+        return self.final_sql or ""
