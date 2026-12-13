@@ -3,15 +3,17 @@ import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import StepLedger from './StepLedger';
 import ResultTable from './ResultTable';
 import CopyButton from './CopyButton';
+import SaveQueryButton from './SaveQueryButton';
 import { RotateCcw, ChevronDown, ChevronRight, Code2 } from 'lucide-react';
 import { useState } from 'react';
 
 interface Props {
   cell: NotebookCell;
+  datasourceId: string;
 }
 
 /** A natural-language question answered by the agent. */
-export default function QueryCell({ cell }: Props) {
+export default function QueryCell({ cell, datasourceId }: Props) {
   const [ledgerOpen, setLedgerOpen] = useState(true);
   const setComposer = useWorkspaceStore((s) => s.setComposer);
   const r = cell.results;
@@ -66,6 +68,7 @@ export default function QueryCell({ cell }: Props) {
                 Edit as SQL
               </button>
             )}
+            {cell.finalSql && <SaveQueryButton sql={cell.finalSql} datasourceId={datasourceId} nlQuestion={cell.input} />}
             {r.model_used && (
               <span className="text-xs font-mono text-primary-muted ml-auto">model: {r.model_used}</span>
             )}

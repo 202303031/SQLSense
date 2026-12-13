@@ -5,6 +5,8 @@
 ### Added (Phase 5: frontend)
 - `docs/api-contract.md` covers every endpoint (direct SQL, history, versions, reports, saved queries, re-upload) and the exact stream format; `frontend/src/api/types.ts` mirrors it (D29).
 - API client keeps HTTP status on errors (`ApiError`), explains 410/429, and sends `X-Session-Id` per browser tab.
+- SQL cells: the composer has Ask / SQL modes. Reads run directly; writes show a dry-run preview (rows affected of total, sample of rows before, warnings, whether undo is possible, expiry countdown), then Confirm or Reject; dangerous changes need the table name typed; executed changes can be undone from the cell (D30).
+- "Edit as SQL" and "Save query" on answered questions; "Save query" on SQL reads.
 - Frontend tests with Vitest (`npm test`): SSE parsing, stream handling, client errors.
 
 ### Fixed (Phase 5)

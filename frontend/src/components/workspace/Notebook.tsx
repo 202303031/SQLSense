@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import QueryCell from '../notebook/QueryCell';
-import { cancelCell, runQuestion } from '../../lib/runners';
+import SqlCell from '../notebook/SqlCell';
+import { cancelCell, runQuestion, runSql } from '../../lib/runners';
 import { PanelRightOpen } from 'lucide-react';
 
 const EMPTY: never[] = [];
@@ -25,7 +26,7 @@ export default function Notebook() {
     const text = composer.text.trim();
     if (!text || !activeDatasourceId || runningCell) return;
     setComposer({ text: '' });
-    const { cellId, done } = runQuestion(activeDatasourceId, text);
+    const { cellId, done } = composer.mode === 'sql' ? runSql(activeDatasourceId, text) : runQuestion(activeDatasourceId, text);
     setRunningCell(cellId);
     try {
       await done;
@@ -59,21 +60,40 @@ export default function Notebook() {
 
       <div className="flex-1 overflow-y-auto px-4 py-6 md:px-12 lg:px-24 scroll-smooth">
         <div className="max-w-4xl mx-auto space-y-12">
-          {cells.map((cell) => <QueryCell key={cell.id} cell={cell} />)}
+          {cells.map((cell) => (cell.kind === 'sql'
+            ? <SqlCell key={cell.id} cell={cell} datasourceId={activeDatasourceId} />
+            : <QueryCell key={cell.id} cell={cell} datasourceId={activeDatasourceId} />))}
           <div ref={bottomRef} />
         </div>
       </div>
 
       <div className="border-t border-slate-hairline bg-slate-panel/50 backdrop-blur px-4 py-4 md:px-12 lg:px-24">
         <div className="max-w-4xl mx-auto relative">
+          <div className="flex items-center gap-1 mb-2" role="tablist" aria-label="Composer mode">
+            {(['nl', 'sql'] as const).map((m) => (
+              <button
+                key={m}
+                role="tab"
+                aria-selected={composer.mode === m}
+                onClick={() => setComposer({ mode: m })}
+                className={`px-3 py-1 rounded-md text-xs font-mono font-semibold uppercase tracking-wider transition-colors ${
+                  composer.mode === m ? 'bg-slate-hairline text-white' : 'text-primary-muted hover:text-white'
+                }`}
+              >
+                {m === 'nl' ? 'Ask' : 'SQL'}
+              </button>
+            ))}
+          </div>
           <textarea
             value={composer.text}
             onChange={(e) => setComposer({ text: e.target.value })}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') void submit();
             }}
-            placeholder="Ask a question about this data... (Cmd + Enter to run)"
-            className="w-full bg-slate-ground border border-slate-hairline rounded-xl px-4 py-3 text-primary focus:outline-none focus:border-accent-cyan transition-colors resize-none shadow-sm"
+            placeholder={composer.mode === 'sql'
+              ? 'SELECT … / UPDATE … (writes are previewed first; Cmd + Enter to run)'
+              : 'Ask a question about this data... (Cmd + Enter to run)'}
+            className={`w-full bg-slate-ground border border-slate-hairline rounded-xl px-4 py-3 text-primary ${composer.mode === 'sql' ? 'font-mono text-sm' : ''} focus:outline-none focus:border-accent-cyan transition-colors resize-none shadow-sm`}
             rows={3}
             disabled={!!runningCell}
           />

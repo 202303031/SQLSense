@@ -242,3 +242,12 @@ was deleted: `docs/api-contract.md` now documents every endpoint and the stream,
 never by `status`; a stream that ends with neither is shown as cut off. Every request sends
 `X-Session-Id`, a UUID kept in `sessionStorage`, so the audit log groups one tab's actions
 (a new tab or a reload in a new tab is a new session; a reload in the same tab is not).
+
+### D30. SQL cells ask the server what a statement is
+A SQL cell calls `/api/sql/classify` first and lets the answer route it: READ runs on
+`/api/sql/run`, anything else gets a `/api/sql/preview` dry run and waits for Confirm, and a
+statement that is not allowed shows `denied_reason`. The browser never classifies SQL itself,
+so it cannot drift from the server's classifier and policy (D25). The typed-table-name gate is
+enforced by the server; the UI only keeps Confirm disabled until the text matches. After a
+failed confirm the change request is read again, because expiry and failed executions change
+its status on the server.
