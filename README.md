@@ -116,7 +116,7 @@ Defined in `backend/agent/state.py`:
 
 | Layer | Technology |
 |-------|-----------|
-| Frontend | React 18 + TypeScript + Vite, TanStack Query, React Router, Zustand, Tailwind |
+| Frontend | React 19 + TypeScript + Vite, TanStack Query, React Router, Zustand, Tailwind, Vitest |
 | Backend | Python 3.11, FastAPI, SQLAlchemy 2 + psycopg3, Alembic, Pydantic v2 |
 | Agent | LangGraph, litellm (model wrapper), sqlglot (SQL parsing) |
 | Storage | Postgres 16 (Docker), pgvector for schema embeddings |
@@ -207,6 +207,16 @@ Full contract defined in `docs/api-contract.md`.
 | GET | `/api/practice/problems` | List practice problems |
 | GET | `/api/practice/problems/{id}` | Get problem details |
 | POST | `/api/practice/problems/{id}/attempt` | Check user's SQL |
+| POST | `/api/datasources/{id}/reupload` | Stage new data for a table; returns a change report + change request |
+| GET | `/api/datasources/{id}/versions` | Versions of the datasource's tables |
+| POST | `/api/sql/classify` | How a statement would be handled |
+| POST | `/api/sql/run` | Run a read-only statement |
+| POST | `/api/sql/preview` | Dry-run a write; returns a change request to confirm |
+| POST | `/api/sql/changes/{id}/confirm` \| `reject` \| `undo` | Act on a change request |
+| GET | `/api/history` | The user's own audit history (`/api/history/{id}/diff` for before/after) |
+| GET | `/api/versions/{id}/report` | What changed in a version and which queries it affects |
+| GET/POST/PATCH/DELETE | `/api/saved-queries` | Saved read queries |
+| GET | `/api/admin/history` | Everyone's history (admins; CSV at `/export.csv`) |
 
 ## Eval results
 
@@ -225,6 +235,22 @@ make test                 # test suite (fake LLM, needs `make db`)
 ```
 
 Requires Python 3.12 (via `uv`), Node 20+, and Docker.
+
+Frontend checks: `cd frontend && npm run build && npm run lint && npm test` (Vitest).
+To run the web app against an API on another port: `API_URL=http://localhost:8010 npm run dev`.
+
+### Using the app
+
+- **Ask / SQL**: ask a question in plain English, or switch the composer to SQL. Reads run
+  directly. Writes show a dry-run preview first (rows affected, a sample of those rows,
+  warnings, whether undo is possible) and only run after Confirm; dangerous changes need the
+  table name typed. Executed changes can be undone from the cell or from History.
+- **Side panel**: Schema, History (your own actions, with before/after diffs), Versions
+  (every version of every table; each opens a change report), Saved (saved queries and
+  whether they still work).
+- **Re-upload**: the refresh icon next to a datasource uploads new data for a table and shows
+  what would change (columns, probable renames, data findings, which of your queries break
+  and how to fix them) before anything is replaced.
 
 ## Evaluation Results
 

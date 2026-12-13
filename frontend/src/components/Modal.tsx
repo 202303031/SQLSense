@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 interface Props {
@@ -15,7 +16,9 @@ export default function Modal({ title, onClose, children, wide }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  return (
+  // A portal: an ancestor with a transform (e.g. the drawer's slide-in) would otherwise
+  // become the containing block of this fixed overlay and squeeze it into that ancestor.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-sm p-4 md:p-10 overflow-y-auto"
          onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div role="dialog" aria-modal="true"
@@ -26,6 +29,7 @@ export default function Modal({ title, onClose, children, wide }: Props) {
         </div>
         <div className="p-5">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

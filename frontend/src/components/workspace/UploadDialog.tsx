@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { X, UploadCloud, Loader2 } from 'lucide-react';
-import { api } from '../../api/client';
+import { api, errorMessage } from '../../api/client';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { useQueryClient } from '@tanstack/react-query';
 
@@ -12,6 +12,7 @@ export default function UploadDialog({ onClose }: Props) {
   const [file, setFile] = useState<File | null>(null);
   const [tableName, setTableName] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const setActiveDatasource = useWorkspaceStore(state => state.setActiveDatasource);
   const queryClient = useQueryClient();
 
@@ -29,6 +30,7 @@ export default function UploadDialog({ onClose }: Props) {
   const handleUpload = async () => {
     if (!file || !tableName) return;
     setUploading(true);
+    setError(null);
     try {
       const newDs = await api.datasources.upload(file, tableName);
       // Invalidate the datasources query to refresh the left rail
@@ -37,7 +39,7 @@ export default function UploadDialog({ onClose }: Props) {
       setActiveDatasource(newDs.id);
       onClose();
     } catch (e) {
-      console.error(e);
+      setError(errorMessage(e));
     } finally {
       setUploading(false);
     }
@@ -127,6 +129,7 @@ export default function UploadDialog({ onClose }: Props) {
           )}
         </div>
 
+        {error && <p role="alert" className="px-6 pb-4 text-sm text-semantic-error">{error}</p>}
         <div className="flex items-center justify-end gap-3 p-4 border-t border-slate-hairline">
           <button 
             onClick={onClose}

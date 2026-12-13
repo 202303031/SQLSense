@@ -7,7 +7,8 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        // API_URL lets the dev server proxy to an API on another port.
+        target: process.env.API_URL ?? 'http://localhost:8000',
         changeOrigin: true,
       },
     },

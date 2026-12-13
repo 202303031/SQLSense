@@ -12,6 +12,9 @@
   - Versions: every version of every table (action, rows, quality score); a version opens its change report.
   - Saved: saved queries with their last re-check status (ok / changed / broken) and error; run, rename, edit SQL, delete.
 - Change reports: summary, rows and quality before → after, column changes including probable renames, data findings, the user's affected queries with suggested fixes ("Apply fix" updates a saved query), and recommendations that open as SQL cells.
+- Re-upload: a refresh icon next to each datasource uploads new data for a table (with a table picker when there are several), shows the change report, and replaces the table only after confirmation (typing the table name when required); the replacement can be undone.
+- Upload errors are shown instead of being swallowed.
+- `API_URL` sets the dev server's API proxy target (default `http://localhost:8000`).
 - Frontend tests with Vitest (`npm test`): SSE parsing, stream handling, client errors.
 
 ### Fixed (Phase 5)

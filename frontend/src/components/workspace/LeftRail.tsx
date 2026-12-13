@@ -1,9 +1,10 @@
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import type { Datasource } from '../../api/types';
-import { Database, Plus, GraduationCap, LogOut } from 'lucide-react';
+import { Database, Plus, GraduationCap, LogOut, RefreshCw } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useState } from 'react';
 import UploadDialog from './UploadDialog';
+import ReuploadDialog from './ReuploadDialog';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
 
@@ -17,6 +18,7 @@ export default function LeftRail({ datasources }: Props) {
   const logout = useAuthStore(state => state.logout);
   const user = useAuthStore(state => state.user);
   const [showUpload, setShowUpload] = useState(false);
+  const [reupload, setReupload] = useState<Datasource | null>(null);
 
   const { data: practiceProblems } = useQuery({
     queryKey: ['practice_problems'],
@@ -46,20 +48,29 @@ export default function LeftRail({ datasources }: Props) {
 
         <div className="space-y-1">
           {datasources.map(ds => (
-            <button
-              key={ds.id}
-              onClick={() => setActiveDatasource(ds.id)}
-              className={`w-full text-left px-3 py-2 rounded-lg text-sm transition-colors flex flex-col ${
-                activeDatasourceId === ds.id
-                  ? 'bg-slate-hairline text-white'
-                  : 'text-primary hover:bg-slate-hairline/50'
-              }`}
-            >
-              <span className="font-medium truncate">{ds.name}</span>
-              <span className="text-xs text-primary-muted mt-0.5 font-mono">
-                {ds.table_count} tables • {(ds.row_count / 1000).toFixed(0)}k rows
-              </span>
-            </button>
+            <div key={ds.id} className="relative group/ds">
+              <button
+                onClick={() => setActiveDatasource(ds.id)}
+                className={`w-full text-left px-3 py-2 pr-9 rounded-lg text-sm transition-colors flex flex-col ${
+                  activeDatasourceId === ds.id
+                    ? 'bg-slate-hairline text-white'
+                    : 'text-primary hover:bg-slate-hairline/50'
+                }`}
+              >
+                <span className="font-medium truncate">{ds.name}</span>
+                <span className="text-xs text-primary-muted mt-0.5 font-mono">
+                  {ds.table_count} tables • {ds.row_count.toLocaleString()} rows
+                </span>
+              </button>
+              <button
+                onClick={() => setReupload(ds)}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded text-primary-muted hover:text-white opacity-0 group-hover/ds:opacity-100 focus:opacity-100 transition-opacity"
+                title="Re-upload CSV…"
+                aria-label={`Re-upload CSV for ${ds.name}`}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            </div>
           ))}
           {datasources.length === 0 && (
             <div className="text-sm text-primary-muted px-3 py-2">
@@ -97,6 +108,7 @@ export default function LeftRail({ datasources }: Props) {
       </div>
       
       {showUpload && <UploadDialog onClose={() => setShowUpload(false)} />}
+      {reupload && <ReuploadDialog datasource={reupload} onClose={() => setReupload(null)} />}
     </div>
   );
 }
