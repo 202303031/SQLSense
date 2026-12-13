@@ -11,7 +11,7 @@ from backend.api import auth, datasources, history, insights, practice, query, s
 from backend.core import llm
 from backend.core.config import DEV_JWT_SECRET, cfg, get_settings
 from backend.db.database import engine, sandbox_ro_engine, sandbox_rw_engine
-from backend.ingest import embedding
+from backend.ingest import embedding, pdf_extract
 
 log = logging.getLogger("sqlsense")
 settings = get_settings()
@@ -93,6 +93,9 @@ async def health(deep: bool = False):
     # Optional: without the model, table lookup falls back to non-vector matching.
     checks["embedding"] = await asyncio.to_thread(embedding.status, deep)
     checks["embedding"]["required"] = False
+    # Optional: without Tesseract, scanned PDF pages are skipped and the upload says so.
+    checks["ocr"] = await asyncio.to_thread(pdf_extract.ocr_status)
+    checks["ocr"]["required"] = False
 
     ok = all(c["ok"] for c in checks.values() if c.get("required", True))
     return JSONResponse({"status": "ok" if ok else "degraded", "checks": checks}, status_code=200 if ok else 503)

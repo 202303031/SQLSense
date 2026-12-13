@@ -223,6 +223,7 @@ packaging==26.4
     #   langchain-core
     #   langsmith
     #   litellm
+    #   pytesseract
     #   pytest
     #   transformers
 pandas==3.1.2
@@ -234,7 +235,9 @@ pdfplumber==0.11.11
 pgvector==0.5.1
     # via -r backend/requirements.in
 pillow==13.0.0
-    # via pdfplumber
+    # via
+    #   pdfplumber
+    #   pytesseract
 pluggy==1.7.0
     # via pytest
 propcache==0.5.4
@@ -272,6 +275,8 @@ pyjwt==2.15.1
     # via -r backend/requirements.in
 pypdfium2==5.15.2
     # via pdfplumber
+pytesseract==0.3.13
+    # via -r backend/requirements.in
 pytest==9.2.0
     # via
     #   -r backend/requirements-dev.in

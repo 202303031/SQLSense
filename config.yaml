@@ -27,6 +27,19 @@ embedding:
 ingest:
   max_file_size_mb: 50
   max_columns: 200
+  pdf:                          # backend/ingest/pdf_extract.py; parsed in a child process
+    max_file_size_mb: 20
+    max_pages: 100
+    max_tables: 50              # more are listed as skipped
+    max_cells: 1000000          # all tables together; more fails the upload
+    max_text_chars: 2000000     # all pages together; later pages' text is skipped
+    timeout_seconds: 120        # the child is killed after this (and gets this much CPU time)
+    memory_mb: 2048             # address-space cap of the child (Linux only)
+    ocr: true                   # scanned pages through Tesseract, if installed (text only)
+    ocr_max_pages: 20
+    ocr_dpi: 200
+    ocr_lang: eng
+    ocr_page_timeout_seconds: 30
 
 safety:
   # Admins always may run DDL; set true to let every user create/drop indexes and tables.

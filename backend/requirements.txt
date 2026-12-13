@@ -221,6 +221,7 @@ packaging==26.4
     #   langchain-core
     #   langsmith
     #   litellm
+    #   pytesseract
     #   transformers
 pandas==3.1.2
     # via -r backend/requirements.in
@@ -231,7 +232,9 @@ pdfplumber==0.11.11
 pgvector==0.5.1
     # via -r backend/requirements.in
 pillow==13.0.0
-    # via pdfplumber
+    # via
+    #   pdfplumber
+    #   pytesseract
 propcache==0.5.4
     # via
     #   aiohttp
@@ -265,6 +268,8 @@ pyjwt==2.15.1
     # via -r backend/requirements.in
 pypdfium2==5.15.2
     # via pdfplumber
+pytesseract==0.3.13
+    # via -r backend/requirements.in
 python-dateutil==2.9.0.post0
     # via
     #   botocore
