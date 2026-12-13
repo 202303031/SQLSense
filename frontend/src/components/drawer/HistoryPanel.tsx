@@ -4,18 +4,12 @@ import { api } from '../../api/client';
 import type { HistoryEntry } from '../../api/types';
 import { undoChange } from '../../lib/runners';
 import { when } from '../../lib/format';
+import { ACTIONS, STATUSES, STATUS_CLS } from '../../lib/history';
 import ClassBadge from '../changes/ClassBadge';
 import ResultTable from '../notebook/ResultTable';
 import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
 
 const PAGE = 50;
-const ACTIONS: Record<string, string> = {
-  nl_query: 'Question', sql_read: 'SQL read', preview: 'Preview', execute: 'Change', reject: 'Rejected', undo: 'Undo',
-};
-const STATUS_CLS: Record<string, string> = {
-  executed: 'text-accent-cyan', failed: 'text-semantic-error', rolled_back: 'text-semantic-error',
-  rejected: 'text-primary-muted', previewed: 'text-primary-muted', confirmed: 'text-semantic-amber',
-};
 
 function Diff({ entryId }: { entryId: string }) {
   const { data, isLoading, error } = useQuery({ queryKey: ['history', 'diff', entryId], queryFn: () => api.history.diff(entryId) });
@@ -114,7 +108,7 @@ export default function HistoryPanel({ datasourceId }: { datasourceId: string })
         </select>
         <select aria-label="Status" value={status} onChange={(e) => { setStatus(e.target.value); setOffset(0); }} className={select}>
           <option value="">All statuses</option>
-          {['executed', 'previewed', 'failed', 'rolled_back', 'rejected'].map((s) => <option key={s} value={s}>{s.replace('_', ' ')}</option>)}
+          {STATUSES.map((s) => <option key={s} value={s}>{s.replace('_', ' ')}</option>)}
         </select>
       </div>
       {isLoading && <div className="text-sm text-primary-muted animate-pulse">Loading history…</div>}

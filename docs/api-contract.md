@@ -60,7 +60,7 @@ the returned change request is confirmed through `/api/sql/changes/{id}/confirm`
 | GET | `/api/history` | `?datasource_id=&action_type=&status=&statement_class=&table=&date_from=&date_to=&limit=&offset=` | `{total, items: HistoryEntry[]}` (own entries only) |
 | GET | `/api/history/{id}/diff` | — | `HistoryDiff` |
 | GET | `/api/admin/history` | same filters + `user_id=&email=` | `{total, items}` (admins) |
-| GET | `/api/admin/history/export.csv` | same filters | CSV (admins) |
+| GET | `/api/admin/history/export.csv` | same filters + `user_id=&email=` (no paging; at most 100,000 rows) | CSV (admins). Text starting with `= + - @`, tab or CR gets a leading `'` so spreadsheets do not run it as a formula |
 | GET | `/api/versions/{id}/report` | — | `VersionReport` |
 | GET | `/api/saved-queries` | `?datasource_id=` | `SavedQuery[]` |
 | POST | `/api/saved-queries` | `{name, sql, datasource_id?, nl_question?, is_template?, parameters?}` | `SavedQuery` (201; read queries only) |

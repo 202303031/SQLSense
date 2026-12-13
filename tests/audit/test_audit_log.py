@@ -152,3 +152,20 @@ async def test_admin_sees_everyone_and_exports_csv(client):
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
     rows = list(csv.DictReader(io.StringIO(r.text)))
     assert rows and "final_sql_executed" in rows[0] and "email" in rows[0]
+
+
+async def test_admin_export_filters_by_email_and_defuses_formulas(client):
+    import uuid
+
+    email = f"formula-{uuid.uuid4().hex[:8]}@test.io"
+    a = await register(client, email)
+    ds = await upload_csv(client, a)
+    await ask(client, a, ds, '=HYPERLINK("http://x") what is the average salary?')
+    admin = await register(client)
+    await make_admin(client, admin)
+    listed = (await client.get("/api/admin/history", headers=admin, params={"email": email})).json()
+    r = await client.get("/api/admin/history/export.csv", headers=admin, params={"email": email})
+    rows = list(csv.DictReader(io.StringIO(r.text)))
+    assert len(rows) == listed["total"] > 0 and {row["email"] for row in rows} == {email}
+    questions = [row["original_nl_request"] for row in rows if row["action_type"] == "nl_query"]
+    assert questions == ["'=HYPERLINK(\"http://x\") what is the average salary?"]

@@ -3,17 +3,20 @@
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
 ### Changed (Phase 6)
+- `GET /api/admin/history/export.csv` accepts `email`, like the list it exports.
 - `POST /api/auth/register` requires a password of at least 8 characters and an email address with an `@` (422 otherwise).
 - The agent graph no longer uses a checkpointer. `MemorySaver` kept every run's state in memory and nothing read it back; `/api/query` now reads the final state from the run's output (D31, defect #11).
 - The embedding model is saved once to `models/` by `make models` (`make setup` runs it) and the API loads it from there with `local_files_only`; it never downloads it at runtime. It is loaded in the background at startup (`embedding.warm_on_start`). New settings `embedding.path` and `embedding.warm_on_start`; `embedding.model` is now the full HuggingFace id (D32, defect #10).
 
 ### Added (Phase 6)
+- Admin history page (`/admin/history`, linked from the left rail for admins only). It shows every user's entries, filters by user email, action, statement class, status and dates, pages through them, expands an entry to its question, SQL and details, and exports the filtered rows as CSV. Other users are redirected to the workspace.
 - The upload dialog's "Detected columns" box (hard-coded until now) shows the file's own header: the column names the table will get and the types the upload will probably give them. It reads up to 256 KB / 200 rows in the browser, mirroring the server's name cleaning and pandas' type inference, and warns above 200 columns.
 - Sign-in and registration screen, replacing the fixed test user the app signed in as automatically. Registering asks for the password twice. A 401 from the API (an expired token) signs out. Signing out clears cached data and notebook cells, so the next user sees nothing of the previous one.
 - Eval harness rewritten (`evals/run_eval.py`, `make eval`): seeds deterministic data and scores each problem by comparing the agent's result with `gold_sql` (it used to count any query that ran as correct, on empty tables). Each model runs alone, without the fallback chain; default models are the configured chain's models with a key. It runs in its own scratch database (`--db`, must be named `sqlsense_eval*`; it is dropped and re-created) and writes only to `evals/results/`, then prints a table. Results for `gemini/gemini-3.1-flash-lite` and `groq/openai/gpt-oss-120b` are in the README.
 - `/health` reports `embedding` (`ok`, `model`, `path`, `loaded`; with `?deep=true` also `dim` from a test sentence). It is optional (`required: false`) and does not make the status `degraded`.
 
 ### Fixed (Phase 6)
+- CSV export: a question or SQL starting with `=`, `+`, `-` or `@` ran as a formula when the file was opened in a spreadsheet; such cells now get a leading `'`.
 - README: the models table listed retired models (now the configured chain), the stack said Python 3.11 (it is 3.12), Langfuse was still listed (removed in Phase 1) in the stack, directory tree and env vars, the config table documented `model.*` keys that no longer exist (now `llm.*`), and the agent state table listed `user_id` and `cost_usd` and missed five fields. The unused `cost_usd` field is removed from `AgentState`.
 - `evals/run_eval.py` failed on import (`route_after_repair` no longer exists), defaulted to a retired model, kept resume state in `evals/eval_state.json` and appended rows to README.md.
 - Registrations at the same time could fail with HTTP 500 "tuple concurrently updated": each one granted USAGE on the shared `sqlsense_snapshots` schema. Provisioning now takes a transaction-scoped advisory lock before that grant.

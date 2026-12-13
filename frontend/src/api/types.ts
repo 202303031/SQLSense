@@ -221,9 +221,28 @@ export interface HistoryFilters {
   datasource_id?: string;
   action_type?: string;
   status?: string;
+  statement_class?: string;
   table?: string;
+  /** ISO 8601 */
+  date_from?: string;
+  date_to?: string;
   limit?: number;
   offset?: number;
+}
+
+/** /api/admin/history: everyone's entries (admins only). `email` matches part of the address. */
+export interface AdminHistoryFilters extends HistoryFilters {
+  user_id?: string;
+  email?: string;
+}
+
+export interface AdminHistoryEntry extends HistoryEntry {
+  email: string;
+}
+
+export interface AdminHistoryPage {
+  total: number;
+  items: AdminHistoryEntry[];
 }
 
 export interface HistoryDiff {

@@ -1,6 +1,7 @@
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import type { Datasource } from '../../api/types';
-import { Database, Plus, GraduationCap, LogOut, RefreshCw } from 'lucide-react';
+import { Database, Plus, GraduationCap, LogOut, RefreshCw, ScrollText } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useState } from 'react';
 import UploadDialog from './UploadDialog';
@@ -98,10 +99,15 @@ export default function LeftRail({ datasources }: Props) {
         </div>
       </div>
 
-      <div className="p-4 border-t border-slate-hairline">
+      <div className="p-4 border-t border-slate-hairline space-y-3">
+        {user?.role === 'admin' && (
+          <Link to="/admin/history" className="flex items-center gap-2 text-sm text-primary-muted hover:text-white transition-colors">
+            <ScrollText className="w-4 h-4" />All history (admin)
+          </Link>
+        )}
         <div className="flex items-center justify-between">
           <span className="text-sm truncate text-primary-muted">{user?.email}</span>
-          <button onClick={logout} className="text-primary-muted hover:text-white transition-colors">
+          <button onClick={logout} aria-label="Sign out" title="Sign out" className="text-primary-muted hover:text-white transition-colors">
             <LogOut className="w-4 h-4" />
           </button>
         </div>

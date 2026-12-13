@@ -1,7 +1,7 @@
 import { useAuthStore } from '../store/useAuthStore';
 import { parseSSE, textChunks } from './sse';
 import type {
-  AuthResponse, ChangeRequest, ClassifyResult, Datasource, HistoryDiff, HistoryFilters, HistoryPage,
+  AdminHistoryFilters, AdminHistoryPage, AuthResponse, ChangeRequest, ClassifyResult, Datasource, HistoryDiff, HistoryFilters, HistoryPage,
   LoginRequest, PreviewResponse, Problem, QueryRequest, QueryRun, QuerySSEEvent, ReadResult,
   RegisterRequest, ReuploadResponse, SavedQuery, SavedQueryIn, SavedQueryPatch, SchemaResponse,
   TablePreview, TableVersion, User, VersionReport,
@@ -135,6 +135,17 @@ export const api = {
   history: {
     list: (f: HistoryFilters = {}) => get<HistoryPage>(`/history${qs({ ...f })}`),
     diff: (entryId: string) => get<HistoryDiff>(`/history/${entryId}/diff`),
+  },
+
+  admin: {
+    history: (f: AdminHistoryFilters = {}) => get<AdminHistoryPage>(`/admin/history${qs({ ...f })}`),
+    /** The same rows as `history` with the same filters, unpaged, as a CSV file. */
+    exportCsv: async (f: AdminHistoryFilters = {}): Promise<Blob> => {
+      const { limit: _l, offset: _o, ...filters } = f;
+      const res = await fetch(`/api/admin/history/export.csv${qs({ ...filters })}`, { headers: headers(false) });
+      if (!res.ok) throw await toApiError(res);
+      return res.blob();
+    },
   },
 
   versions: {

@@ -66,3 +66,17 @@ describe('an expired session', () => {
     expect(errorMessage(err)).toBe('Incorrect email or password');
   });
 });
+
+describe('admin export', () => {
+  it('sends the filters but not the paging, with the token', async () => {
+    useAuthStore.getState().login({ id: 'u', email: 'a@b.c', role: 'admin' }, 'admin-token');
+    const fetch = vi.fn(async () => new Response('id,email\n', { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    const blob = await api.admin.exportCsv({ email: 'bob', action_type: 'execute', limit: 50, offset: 100 });
+    expect(await blob.text()).toBe('id,email\n');
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/api/admin/history/export.csv?email=bob&action_type=execute');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer admin-token');
+    useAuthStore.getState().logout();
+  });
+});

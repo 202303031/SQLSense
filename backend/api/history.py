@@ -79,19 +79,28 @@ async def all_history(f: Filters = Depends(), user_id: Optional[str] = None, ema
     return {"total": total, "items": [_row(a) | {"email": e} for a, e in rows]}
 
 
+def _cell(v: Any) -> Any:
+    """A spreadsheet would run a cell starting with = + - @ (or tab/CR) as a formula: user
+    questions and SQL end up here, so such text gets a leading apostrophe."""
+    return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+
 @router.get("/api/admin/history/export.csv")
-async def export_history(f: Filters = Depends(), user_id: Optional[str] = None,
+async def export_history(f: Filters = Depends(), user_id: Optional[str] = None, email: Optional[str] = None,
                          admin: User = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    """The same rows as /api/admin/history with the same filters, without paging (at most 100,000)."""
     stmt = audit.filtered(select(AuditLog, User.email).join(User, User.id == AuditLog.user_id)
                           .order_by(AuditLog.timestamp.desc()), **f.where)
     if user_id:
         stmt = stmt.where(AuditLog.user_id == user_id)
+    if email:
+        stmt = stmt.where(User.email.ilike(f"%{email}%"))
     cols = [c.name for c in AuditLog.__table__.columns if c.name != "plan_json"]
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(cols + ["email"])
     for a, e in (await db.execute(stmt.limit(100_000))).all():
-        w.writerow([getattr(a, c) for c in cols] + [e])
+        w.writerow([_cell(getattr(a, c)) for c in cols] + [_cell(e)])
     buf.seek(0)
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
                              headers={"Content-Disposition": "attachment; filename=sqlsense_audit.csv"})
