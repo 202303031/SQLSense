@@ -222,11 +222,21 @@ Full contract defined in `docs/api-contract.md`.
 
 ## Eval results
 
-_To be filled in Phase 4._
+`make eval` (`evals/run_eval.py`) runs the agent on `backend/practice/problems.json` with each
+configured model alone (no fallback), on deterministic seed data in a scratch database
+(`sqlsense_eval` on the Docker Postgres, dropped and re-created each run). A problem is
+correct when the agent's final SQL returns the same rows as the problem's `gold_sql`. Each
+run writes `evals/results/<model>-<time>.json` (with every problem's SQL) and prints this table.
+It calls the real providers (paid or rate-limited).
 
-| Model | Execution accuracy | Repair recovery | p50 latency | p95 latency | Avg tokens | Avg cost |
-|-------|-------------------|----------------|-------------|-------------|-----------|---------|
-| | | | | | | |
+| Model | Correct | First try | After repair | Ran | p50 (ms) | p95 (ms) | Avg tokens | Date |
+|---|---|---|---|---|---|---|---|---|
+| `gemini/gemini-3.1-flash-lite` | 2/2 | 2/2 | 0/2 | 2/2 | 5514 | 11082 | 256 | 2026-12-13 |
+| `groq/openai/gpt-oss-120b` | 1/2 | 1/2 | 0/2 | 2/2 | 1315 | 17091 | 644 | 2026-12-13 |
+
+Two problems are too few to compare models; treat this as a smoke test. The `gpt-oss-120b` miss
+is `practice_2` ("total amount spent by each customer"): it used a LEFT JOIN, listing customers
+with no orders at 0, and grouped by name only. That is a defensible reading, but not the gold result.
 
 ## Setup
 
@@ -258,9 +268,3 @@ To run the web app against an API on another port: `API_URL=http://localhost:801
 - **Re-upload**: the refresh icon next to a datasource uploads new data for a table and shows
   what would change (columns, probable renames, data findings, which of your queries break
   and how to fix them) before anything is replaced.
-
-## Evaluation Results
-
-| Model | Accuracy | Recovery Rate | p50 (ms) | p95 (ms) | Avg Tokens | Avg Cost |
-|---|---|---|---|---|---|---|
-| gemini/gemini-2.0-flash | 0.0% | 0.0% | 0 | 0 | 0 | $0.0000 |

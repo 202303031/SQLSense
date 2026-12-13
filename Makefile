@@ -45,5 +45,5 @@ test-live:  ## run tests that call real LLM providers
 check-models:  ## verify config.yaml model names against the live provider APIs
 	$(PY) tools/check_models.py
 
-eval:  ## run the offline NL->SQL eval harness
+eval:  ## NL->SQL eval on the configured LLMs (real API calls; scratch DB sqlsense_eval, results in evals/results/)
 	$(PY) evals/run_eval.py

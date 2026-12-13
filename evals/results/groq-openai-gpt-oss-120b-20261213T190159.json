@@ -1,0 +1,43 @@
+{
+  "model": "groq/openai/gpt-oss-120b",
+  "date": "2026-12-13T19:01:59+00:00",
+  "problems": 2,
+  "errors": 0,
+  "correct": 1,
+  "first_try": 1,
+  "repaired": 0,
+  "ran": 2,
+  "p50_ms": 1315,
+  "p95_ms": 17091,
+  "avg_tokens": 644,
+  "results": [
+    {
+      "id": "practice_1",
+      "status": "correct",
+      "sql": "SELECT e.name FROM employees AS e JOIN departments AS d ON e.department_id = d.id WHERE d.name = 'Engineering' AND e.salary > 80000 LIMIT 1000",
+      "gold_sql": "SELECT e.name FROM employees e JOIN departments d ON e.department_id = d.id WHERE d.name = 'Engineering' AND e.salary > 80000",
+      "repairs": 0,
+      "failure_stage": null,
+      "error": null,
+      "rows": 15,
+      "gold_rows": 15,
+      "ms": 17091,
+      "tokens": 634,
+      "model_used": "groq/openai/gpt-oss-120b"
+    },
+    {
+      "id": "practice_2",
+      "status": "wrong",
+      "sql": "SELECT c.name, COALESCE(SUM(o.amount), 0) AS total_amount FROM customers AS c LEFT JOIN orders AS o ON c.id = o.customer_id GROUP BY c.name ORDER BY c.name LIMIT 1000",
+      "gold_sql": "SELECT c.name, SUM(o.amount) FROM customers c JOIN orders o ON c.id = o.customer_id GROUP BY c.id, c.name",
+      "repairs": 0,
+      "failure_stage": null,
+      "error": null,
+      "rows": 24,
+      "gold_rows": 10,
+      "ms": 1315,
+      "tokens": 653,
+      "model_used": "groq/openai/gpt-oss-120b"
+    }
+  ]
+}

@@ -19,15 +19,20 @@ def route_after_execute(s: AgentState) -> str:
     return "answer" if s.get("db_error") is None else _on_error(s)
 
 
-def build_graph():
+def build_graph(start_at: str = "understand"):
     """No checkpointer: every run is one request, nothing resumes it, and the final state is
-    read from the run's own output (D31)."""
+    read from the run's own output (D31). `start_at="generate"` skips table lookup for callers
+    that put `relevant_tables` and `ddl_context` in the initial state (the eval harness)."""
+    if start_at not in ("understand", "generate"):
+        raise ValueError(f"start_at must be 'understand' or 'generate', not {start_at!r}")
     b = StateGraph(AgentState)
-    for name, fn in [("understand", understand), ("generate", generate), ("validate", validate),
-                     ("execute", execute), ("repair", repair), ("answer", answer), ("fail", fail)]:
+    nodes = [("generate", generate), ("validate", validate), ("execute", execute), ("repair", repair),
+             ("answer", answer), ("fail", fail)]
+    for name, fn in ([("understand", understand)] if start_at == "understand" else []) + nodes:
         b.add_node(name, fn)
-    b.set_entry_point("understand")
-    b.add_edge("understand", "generate")
+    b.set_entry_point(start_at)
+    if start_at == "understand":
+        b.add_edge("understand", "generate")
     b.add_edge("generate", "validate")
     b.add_conditional_edges("validate", route_after_validate, ["execute", "repair", "fail"])
     b.add_conditional_edges("execute", route_after_execute, ["answer", "repair", "fail"])
