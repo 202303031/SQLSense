@@ -77,3 +77,15 @@ async def test_live_llm_answers(client):
     events = await ask(client, h, ds, "What is the average salary?")
     assert events[-1]["step"] == "answer", events[-1]
     assert float(events[-1]["payload"]["rows"][0][0]) == 200.0
+
+
+async def test_register_validates_email_and_password(client):
+    import uuid
+
+    email = f"{uuid.uuid4().hex[:8]}@test.io"
+    assert (await client.post("/api/auth/register", json={"email": email, "password": "short"})).status_code == 422
+    assert (await client.post("/api/auth/register", json={"email": "not-an-email", "password": "long-enough"})).status_code == 422
+    r = await client.post("/api/auth/register", json={"email": email, "password": "long-enough"})
+    assert r.status_code == 200 and r.json()["user"]["role"] == "user"
+    assert (await client.post("/api/auth/register", json={"email": email, "password": "long-enough"})).status_code == 400
+    assert (await client.post("/api/auth/login", json={"email": email, "password": "wrong-one"})).status_code == 401

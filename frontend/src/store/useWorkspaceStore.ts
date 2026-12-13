@@ -19,13 +19,20 @@ interface WorkspaceState {
   addCell: (datasourceId: string, cell: NotebookCell) => void;
   updateCell: (datasourceId: string, cellId: string, fn: (c: NotebookCell) => NotebookCell) => void;
   getCell: (datasourceId: string, cellId: string) => NotebookCell | undefined;
+  /** Back to an empty workspace (sign-out). */
+  reset: () => void;
 }
 
-export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
+const initial = () => ({
   activeDatasourceId: null,
   drawerTab: null,
   notebooks: {},
-  composer: { mode: 'nl', text: '' },
+  composer: { mode: 'nl' as ComposerMode, text: '' },
+});
+
+export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
+  ...initial(),
+  reset: () => set(initial()),
 
   setActiveDatasource: (id) => set({ activeDatasourceId: id }),
   openDrawer: (tab) => set({ drawerTab: tab }),

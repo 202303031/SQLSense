@@ -3,6 +3,7 @@
 export interface User {
   id: string;
   email: string;
+  role: 'admin' | 'user';
 }
 
 export interface AuthResponse {
@@ -10,14 +11,15 @@ export interface AuthResponse {
   user: User;
 }
 
+/** `password`: at least 8 characters (422 otherwise); an email that is taken gets 400. */
 export interface RegisterRequest {
   email: string;
-  password?: string;
+  password: string;
 }
 
 export interface LoginRequest {
   email: string;
-  password?: string;
+  password: string;
 }
 
 export interface Datasource {

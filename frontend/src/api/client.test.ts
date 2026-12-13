@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, api, errorMessage } from './client';
+import { useAuthStore } from '../store/useAuthStore';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -42,5 +44,25 @@ describe('requests', () => {
     expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/);
     expect(ids[1]).toBe(ids[0]);
     expect((fetch.mock.calls[1] as unknown[])[0]).toBe('/api/saved-queries?datasource_id=ds1');
+  });
+});
+
+describe('an expired session', () => {
+  it('signs out on 401 and clears the workspace', async () => {
+    useAuthStore.getState().login({ id: 'u', email: 'a@b.c', role: 'user' }, 'old-token');
+    useWorkspaceStore.getState().setActiveDatasource('ds1');
+    stubFetch(401, { detail: 'Could not validate credentials' });
+    const err = await api.datasources.list().catch((e) => e);
+    expect(err.status).toBe(401);
+    expect(errorMessage(err)).toMatch(/session has ended/);
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: false, token: null, user: null });
+    expect(useWorkspaceStore.getState().activeDatasourceId).toBeNull();
+  });
+
+  it('leaves a failed sign-in alone (no token yet)', async () => {
+    useAuthStore.getState().logout();
+    stubFetch(401, { detail: 'Incorrect email or password' });
+    const err = await api.auth.login({ email: 'a@b.c', password: 'x' }).catch((e) => e);
+    expect(errorMessage(err)).toBe('Incorrect email or password');
   });
 });

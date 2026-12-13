@@ -3,10 +3,12 @@
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
 ### Changed (Phase 6)
+- `POST /api/auth/register` requires a password of at least 8 characters and an email address with an `@` (422 otherwise).
 - The agent graph no longer uses a checkpointer. `MemorySaver` kept every run's state in memory and nothing read it back; `/api/query` now reads the final state from the run's output (D31, defect #11).
 - The embedding model is saved once to `models/` by `make models` (`make setup` runs it) and the API loads it from there with `local_files_only`; it never downloads it at runtime. It is loaded in the background at startup (`embedding.warm_on_start`). New settings `embedding.path` and `embedding.warm_on_start`; `embedding.model` is now the full HuggingFace id (D32, defect #10).
 
 ### Added (Phase 6)
+- Sign-in and registration screen, replacing the fixed test user the app signed in as automatically. Registering asks for the password twice. A 401 from the API (an expired token) signs out. Signing out clears cached data and notebook cells, so the next user sees nothing of the previous one.
 - Eval harness rewritten (`evals/run_eval.py`, `make eval`): seeds deterministic data and scores each problem by comparing the agent's result with `gold_sql` (it used to count any query that ran as correct, on empty tables). Each model runs alone, without the fallback chain; default models are the configured chain's models with a key. It runs in its own scratch database (`--db`, must be named `sqlsense_eval*`; it is dropped and re-created) and writes only to `evals/results/`, then prints a table. Results for `gemini/gemini-3.1-flash-lite` and `groq/openai/gpt-oss-120b` are in the README.
 - `/health` reports `embedding` (`ok`, `model`, `path`, `loaded`; with `?deep=true` also `dim` from a test sentence). It is optional (`required: false`) and does not make the status `degraded`.
 

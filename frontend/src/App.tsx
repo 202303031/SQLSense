@@ -1,63 +1,32 @@
-import React, { useEffect } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
-import { useAuthStore } from './store/useAuthStore';
+import { useEffect } from 'react';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { api } from './api/client';
+import Login from './screens/Login';
 import Workspace from './screens/Workspace';
-import { DatabaseZap } from 'lucide-react';
+import { useAuthStore } from './store/useAuthStore';
 
-function AutoAuthLoader({ children }: { children: React.ReactElement }) {
-  const isAuthenticated = useAuthStore(state => state.isAuthenticated);
-  const login = useAuthStore(state => state.login);
-  const [error, setError] = React.useState<string | null>(null);
+/** Signed out: the sign-in screen. Signed in: the app, after checking the stored token is still
+ *  good (a 401 signs out, see api/client.ts) and picking up the user's current role. */
+function AuthGate({ children }: { children: React.ReactElement }) {
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const setUser = useAuthStore((s) => s.setUser);
 
   useEffect(() => {
-    if (isAuthenticated) return;
-    const autoLogin = async () => {
-      try {
-        let res;
-        try {
-          res = await api.auth.login({ email: "test@test.com", password: "password" });
-        } catch {
-          res = await api.auth.register({ email: "test@test.com", password: "password" });
-        }
-        login(res.user, res.access_token);
-      } catch (err: any) {
-        console.error("Auto login failed", err);
-        setError("Could not connect to the backend server. Is it running?");
-      }
-    };
-    autoLogin();
-  }, [isAuthenticated, login]);
+    if (!isAuthenticated) return;
+    api.auth.me().then((r) => setUser(r.user)).catch(() => { /* 401 already signed out; else keep going */ });
+  }, [isAuthenticated, setUser]);
 
-  if (error) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-base">
-        <div className="bg-red-500/10 text-red-500 p-4 rounded-lg border border-red-500/20">
-          {error}
-        </div>
-      </div>
-    );
-  }
-
-  if (!isAuthenticated) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-base">
-        <DatabaseZap className="w-8 h-8 text-accent-cyan animate-pulse" />
-      </div>
-    );
-  }
-
-  return children;
+  return isAuthenticated ? children : <Login />;
 }
 
 export default function App() {
   return (
     <BrowserRouter>
-      <AutoAuthLoader>
+      <AuthGate>
         <Routes>
           <Route path="/" element={<Workspace />} />
         </Routes>
-      </AutoAuthLoader>
+      </AuthGate>
     </BrowserRouter>
   );
 }

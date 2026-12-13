@@ -10,6 +10,8 @@ sends `X-Session-Id` (one UUID per browser tab); the audit log groups a session'
 Errors are `{detail}` with the HTTP status: 400 rejected or invalid SQL, 403 not allowed for
 this user, 404 not found (also for other users' objects), 409 conflict or expired preview,
 410 undo no longer possible, 422 invalid body, 429 too many concurrent queries for this user.
+A 401 on any request but login means the token expired or is invalid: the frontend signs out
+and clears its cached data.
 
 ## Endpoint summary
 
@@ -17,9 +19,9 @@ this user, 404 not found (also for other users' objects), 409 conflict or expire
 
 | Method | Path | Request | Response |
 |--------|------|---------|----------|
-| POST | `/api/auth/register` | `{email, password}` | `{access_token, user}` |
+| POST | `/api/auth/register` | `{email, password}` (password ≥ 8 chars; 422 otherwise, 400 if the email is taken) | `{access_token, user}` |
 | POST | `/api/auth/login` | `{email, password}` | `{access_token, user}` |
-| GET | `/api/auth/me` | — | `{user}` |
+| GET | `/api/auth/me` | — | `{user}`; `user` is `{id, email, role}`, role `admin` or `user` |
 | GET | `/api/datasources` | — | `Datasource[]` |
 | POST | `/api/datasources/upload` | `multipart(file, name)` | `Datasource` |
 | POST | `/api/datasources/{id}/reupload` | `multipart(file, table?)` | `ReuploadResponse` |

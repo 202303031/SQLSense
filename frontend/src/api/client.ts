@@ -4,7 +4,7 @@ import type {
   AuthResponse, ChangeRequest, ClassifyResult, Datasource, HistoryDiff, HistoryFilters, HistoryPage,
   LoginRequest, PreviewResponse, Problem, QueryRequest, QueryRun, QuerySSEEvent, ReadResult,
   RegisterRequest, ReuploadResponse, SavedQuery, SavedQueryIn, SavedQueryPatch, SchemaResponse,
-  TablePreview, TableVersion, VersionReport,
+  TablePreview, TableVersion, User, VersionReport,
 } from './types';
 
 /** An HTTP error from the API, with the status kept so callers can tell 403/409/410/429 apart. */
@@ -34,6 +34,11 @@ export function errorMessage(err: unknown): string {
 }
 
 async function toApiError(res: Response): Promise<ApiError> {
+  if (res.status === 401 && useAuthStore.getState().token) {
+    // The token expired or the user is gone: back to the sign-in screen.
+    useAuthStore.getState().logout();
+    return new ApiError(401, 'Your session has ended. Sign in again.');
+  }
   const body = await res.json().catch(() => ({}));
   const detail = body?.detail;
   const message = typeof detail === 'string' ? detail
@@ -88,7 +93,7 @@ export const api = {
   auth: {
     register: (req: RegisterRequest) => post<AuthResponse>('/auth/register', req),
     login: (req: LoginRequest) => post<AuthResponse>('/auth/login', req),
-    me: () => get<{ user: { id: string; email: string } }>('/auth/me'),
+    me: () => get<{ user: User }>('/auth/me'),
   },
 
   datasources: {
