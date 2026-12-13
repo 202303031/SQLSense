@@ -20,6 +20,7 @@ import sqlglot.expressions as exp
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.audit import log as audit
 from backend.core.config import cfg
 from backend.db.database import AsyncSessionLocal
 from backend.db.isolation import reset_scope, set_user_scope, user_session
@@ -92,9 +93,15 @@ class PreviewResult:
 
 # ----------------------------------------------------------------------------- reads
 
-async def read(user: User, sql: str, row_limit: int | None = None) -> ReadResult:
+async def read(user: User, sql: str, row_limit: int | None = None, ctx: dict | None = None) -> ReadResult:
+    ctx = ctx or {}
     c = classify(sql)
+    base = dict(user_id=user.id, action_type=ctx.get("action_type", "sql_read"), session_id=ctx.get("session_id"),
+                datasource_id=ctx.get("datasource_id"), original_nl_request=ctx.get("nl_request"),
+                generated_sql=ctx.get("generated_sql") or sql, statement_class=c.statement_class.value,
+                target_table=c.read_tables)
     if c.statement_class != StatementClass.READ:
+        await audit.record(**base, status="failed", error="Not a read-only query")
         raise SafetyError(f"Not a read-only query ({c.statement_class.value}): use preview + confirm")
     limit = row_limit or int(cfg("agent", "row_limit", default=1000))
     start = time.monotonic()
@@ -102,12 +109,16 @@ async def read(user: User, sql: str, row_limit: int | None = None) -> ReadResult
         try:
             result = await s.execute(user_sql(c.sql))
         except Exception as e:
+            await audit.record(**base, final_sql_executed=c.sql, status="failed", error=_err(e),
+                               duration_ms=int((time.monotonic() - start) * 1000))
             raise SafetyError(_err(e)) from e
         columns = list(result.keys())
         rows = [list(r) for r in result.fetchmany(limit + 1)]
     truncated = len(rows) > limit
     rows = rows[:limit]
-    return ReadResult(columns, rows, len(rows), truncated, int((time.monotonic() - start) * 1000), c.sql)
+    ms = int((time.monotonic() - start) * 1000)
+    await audit.record(**base, final_sql_executed=c.sql, status="executed", rows_affected=len(rows), duration_ms=ms)
+    return ReadResult(columns, rows, len(rows), truncated, ms, c.sql)
 
 
 # ----------------------------------------------------------------------------- preview
@@ -137,7 +148,7 @@ def sqlglot_index_name(sql: str) -> str | None:
     return node.this.name if isinstance(node, exp.Create) and isinstance(node.this, exp.Index) else None
 
 
-async def preview(user: User, sql: str, datasource_id: str | None) -> PreviewResult:
+async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -> PreviewResult:
     c = classify(sql)
     pol = decide(c, user.role)
     if not pol.allowed:
@@ -214,8 +225,34 @@ async def preview(user: User, sql: str, datasource_id: str | None) -> PreviewRes
     )
     async with AsyncSessionLocal() as s:
         s.add(cr)
+        await audit.record(s, user_id=user.id, action_type="preview", session_id=ctx.get("session_id"),
+                           datasource_id=datasource_id, change_request_id=cr.id,
+                           original_nl_request=ctx.get("nl_request"), generated_sql=ctx.get("generated_sql") or sql,
+                           final_sql_executed=None, statement_class=c.statement_class.value, target_table=targets,
+                           rows_affected=affected, status="previewed")
         await s.commit()
     return PreviewResult(cr.id, c, pol.confirmation, affected, table_rows, sample, undo_available, warnings, cr.expires_at)
+
+
+async def preview(user: User, sql: str, datasource_id: str | None, ctx: dict | None = None) -> PreviewResult:
+    ctx = ctx or {}
+    try:
+        return await _preview(user, sql, datasource_id, ctx)
+    except SafetyError as e:
+        c = classify(sql)
+        await audit.record(user_id=user.id, action_type="preview", session_id=ctx.get("session_id"),
+                           datasource_id=datasource_id, original_nl_request=ctx.get("nl_request"),
+                           generated_sql=ctx.get("generated_sql") or sql, statement_class=c.statement_class.value,
+                           target_table=c.target_tables, status="failed", error=str(e))
+        raise
+
+
+def _cr_audit(cr: ChangeRequest, ctx: dict | None) -> dict:
+    ctx = ctx or {}
+    return dict(user_id=cr.user_id, session_id=ctx.get("session_id"), datasource_id=cr.datasource_id,
+                change_request_id=cr.id, original_nl_request=ctx.get("nl_request"),
+                generated_sql=ctx.get("generated_sql") or cr.sql, statement_class=cr.statement_class,
+                target_table=cr.target_tables)
 
 
 # ----------------------------------------------------------------------------- execute
@@ -228,17 +265,19 @@ async def _load_cr(s: AsyncSession, user: User, cr_id: str) -> ChangeRequest:
     return cr
 
 
-async def reject(user: User, cr_id: str) -> ChangeRequest:
+async def reject(user: User, cr_id: str, ctx: dict | None = None) -> ChangeRequest:
     async with AsyncSessionLocal() as s:
         cr = await _load_cr(s, user, cr_id)
         if cr.status != "previewed":
             raise Conflict(f"Change request is {cr.status}")
         cr.status = "rejected"
+        await audit.record(s, **_cr_audit(cr, ctx), action_type="reject", status="rejected")
         await s.commit()
         return cr
 
 
-async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | None = None) -> ChangeRequest:
+async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | None = None,
+                  ctx: dict | None = None) -> ChangeRequest:
     if not confirm:
         raise SafetyError("Confirmation required")
     async with AsyncSessionLocal() as s:
@@ -254,6 +293,7 @@ async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | N
         c = classify(cr.sql)  # re-check: policy may have changed or role been revoked since preview
         if sql_hash(c.sql) != cr.sql_hash or not decide(c, user.role).allowed:
             raise Forbidden("Statement no longer allowed")
+        await audit.record(s, **_cr_audit(cr, ctx), action_type="execute", status="confirmed")
         await s.commit()  # release the row lock before the long transaction
 
     schema = user.schema_name
@@ -287,8 +327,13 @@ async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | N
 
             cr.status, cr.rows_affected, cr.version_ids = "executed", rows, new_ids
             cr.executed_at = datetime.now(timezone.utc)
-            cr.preview = {**(cr.preview or {}), "duration_ms": int((time.monotonic() - start) * 1000)}
-            await s.commit()
+            ms = int((time.monotonic() - start) * 1000)
+            cr.preview = {**(cr.preview or {}), "duration_ms": ms}
+            before = next((p.id for p in parents.values() if p is not None), None)
+            await audit.record(s, **_cr_audit(cr, ctx), action_type="execute", final_sql_executed=cr.sql,
+                               rows_affected=rows, status="executed", duration_ms=ms,
+                               before_snapshot_ref=before, after_version_ref=new_ids[0] if new_ids else None)
+            await s.commit()  # the change, its snapshot, its version and its audit row: all or nothing
             return cr
         except SafetyError:
             await s.rollback()
@@ -299,13 +344,16 @@ async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | N
             async with AsyncSessionLocal() as s2:
                 failed = await _load_cr(s2, user, cr_id)
                 failed.status, failed.error = "failed", msg
+                await audit.record(s2, **_cr_audit(failed, ctx), action_type="execute", final_sql_executed=failed.sql,
+                                   status="rolled_back", error=msg,
+                                   duration_ms=int((time.monotonic() - start) * 1000))
                 await s2.commit()
             raise SafetyError(f"Execution failed and was rolled back: {msg}") from e
 
 
 # ----------------------------------------------------------------------------- undo
 
-async def undo(user: User, cr_id: str) -> ChangeRequest:
+async def undo(user: User, cr_id: str, ctx: dict | None = None) -> ChangeRequest:
     schema = user.schema_name
     async with AsyncSessionLocal() as s:
         try:
@@ -353,8 +401,16 @@ async def undo(user: User, cr_id: str) -> ChangeRequest:
 
             cr.status = "undone"
             cr.preview = {**(cr.preview or {}), "undo_version_ids": new_ids}
+            await audit.record(s, **_cr_audit(cr, ctx), action_type="undo", status="executed",
+                               final_sql_executed=f"-- undo of change {cr.id}",
+                               before_snapshot_ref=next(iter(latest_of.values())).id if latest_of else None,
+                               after_version_ref=new_ids[0] if new_ids else None)
             await s.commit()
             return cr
-        except Exception:
+        except Exception as e:
             await s.rollback()
+            if isinstance(e, NotFound):
+                raise  # not this user's change: don't write their id into someone else's trail
+            await audit.record(user_id=user.id, action_type="undo", change_request_id=cr_id,
+                               session_id=(ctx or {}).get("session_id"), status="failed", error=str(e)[:500])
             raise

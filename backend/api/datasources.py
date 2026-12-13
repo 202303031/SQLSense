@@ -9,6 +9,7 @@ from ..core.config import cfg
 from ..db.database import engine, get_db
 from ..db.isolation import SNAPSHOT_SCHEMA, adopt_table, get_isolated_session
 from ..db.models import Datasource, TableEmbedding, TableVersion, User
+from ..audit import log as audit
 from ..safety import versions
 from ..ingest.csv_loader import IngestError, assert_identifier, ingest_csv, unique_table_name
 from ..ingest.describe import describe_table
@@ -66,8 +67,12 @@ async def upload_datasource(
     await db.commit()
     await describe_table(schema_name, result.table_name, ds.id, db)
     await adopt_table(db, schema_name, result.table_name)
-    await versions.record_version(db, user_id=current_user.id, schema=schema_name, table=result.table_name,
-                                  action="upload", datasource_id=ds.id, parent=None)
+    v = await versions.record_version(db, user_id=current_user.id, schema=schema_name, table=result.table_name,
+                                      action="upload", datasource_id=ds.id, parent=None)
+    await audit.record(db, user_id=current_user.id, action_type="upload", datasource_id=ds.id,
+                       original_nl_request=f"upload {file.filename}", statement_class="DDL",
+                       target_table=result.table_name, rows_affected=result.row_count, status="executed",
+                       after_version_ref=v.id)
     await db.commit()
     await db.refresh(ds)
     return ds

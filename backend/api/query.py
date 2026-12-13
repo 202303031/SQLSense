@@ -3,13 +3,14 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, List
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..agent.graph import graph
+from ..audit import log as audit
 from ..db.database import AsyncSessionLocal, get_db
 from ..db.models import Datasource, QueryRun, User
 from .deps import get_current_user
@@ -71,8 +72,10 @@ async def run_query(
     req: QueryRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    x_session_id: str | None = Header(default=None),
 ):
     await _require_datasource(db, req.datasource_id, current_user)
+    user_id = current_user.id
     schema_name = current_user.schema_name  # from the DB row, never from the request
 
     async def events():
@@ -106,6 +109,16 @@ async def run_query(
                     "tokens": final.get("tokens", {}), "model_used": final.get("model_used"),
                 }})
 
+            first_sql = next((r["previous_sql"] for r in final.get("repair_log", [])[:1]), None) or sql
+            await audit.record(
+                user_id=user_id, action_type="nl_query", session_id=x_session_id, datasource_id=req.datasource_id,
+                original_nl_request=req.question, generated_sql=first_sql, final_sql_executed=sql if not failed else None,
+                statement_class="READ", target_table=final.get("relevant_tables"),
+                rows_affected=final.get("row_count") if not failed else None,
+                status="failed" if failed else "executed",
+                error=final.get("explanation") if failed else None, duration_ms=total_ms,
+                model_used=final.get("model_used"),
+            )
             async with AsyncSessionLocal() as session:
                 session.add(QueryRun(
                     id=str(uuid.uuid4()), datasource_id=req.datasource_id, question=req.question,

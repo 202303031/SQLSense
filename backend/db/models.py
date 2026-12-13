@@ -108,3 +108,35 @@ class ChangeRequest(Base):
     expires_at = Column(DateTime(timezone=True), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     executed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class AuditLog(Base):
+    """Append-only record of every query and change. UPDATE/DELETE/TRUNCATE are blocked by a
+    trigger, and reads by users go through row-level security (see migration b7d2…)."""
+    __tablename__ = "audit_log"
+    __table_args__ = (
+        Index("ix_audit_log_user_time", "user_id", "timestamp"),
+        Index("ix_audit_log_change_request", "change_request_id"),
+    )
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False)
+    session_id = Column(String, nullable=True)
+    timestamp = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    action_type = Column(String, nullable=False)  # nl_query | sql_read | preview | execute | reject | undo
+    datasource_id = Column(String, nullable=True)
+    change_request_id = Column(String, nullable=True)
+    original_nl_request = Column(Text, nullable=True)
+    generated_sql = Column(Text, nullable=True)
+    final_sql_executed = Column(Text, nullable=True)
+    statement_class = Column(String, nullable=True)
+    target_table = Column(String, nullable=True)
+    rows_affected = Column(Integer, nullable=True)
+    status = Column(String, nullable=False)  # previewed | confirmed | executed | failed | rolled_back | rejected
+    error = Column(Text, nullable=True)
+    before_snapshot_ref = Column(String, nullable=True)  # table_versions.id whose snapshot holds the before-image
+    after_version_ref = Column(String, nullable=True)
+    plan_json = Column(JSON, nullable=True)
+    duration_ms = Column(Integer, nullable=True)
+    model_used = Column(String, nullable=True)
+    prompt_version = Column(String, nullable=True)

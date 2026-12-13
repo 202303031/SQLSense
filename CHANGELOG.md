@@ -2,6 +2,13 @@
 
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
+### Added (Phase 3: audit log)
+- `audit_log` table (migration `b7d2a9c4e611`): append-only via triggers, per-user row-level security.
+- Every read, NL query, upload, preview, confirmation, execution, rejection and undo is logged, including failures.
+- `GET /api/history` (own entries; filter by table, type, class, status, date, datasource), `GET /api/history/{id}/diff`.
+- `GET /api/admin/history` and `GET /api/admin/history/export.csv` (admin only).
+- UI for history lands with the frontend pass (see below).
+
 ### Added (Phase 2: safe execution)
 - SQL classifier (`backend/safety/classifier.py`): READ / WRITE / DDL / DANGEROUS / REJECTED, using sqlglot's full tree.
 - `POST /api/sql/run` (reads), `/api/sql/preview` → `/api/sql/changes/{id}/confirm|reject|undo`.

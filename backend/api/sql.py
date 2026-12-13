@@ -1,7 +1,7 @@
 """Direct SQL with the safety layer: run reads, preview/confirm/reject writes, undo changes."""
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -25,6 +25,10 @@ class SqlRequest(BaseModel):
 class ConfirmRequest(BaseModel):
     confirm: bool = False
     confirm_phrase: Optional[str] = None
+
+
+def session_ctx(x_session_id: Optional[str] = Header(default=None)) -> dict:
+    return {"session_id": x_session_id}
 
 
 def _http(e: executor.SafetyError) -> HTTPException:
@@ -56,21 +60,23 @@ async def classify_sql(req: SqlRequest, user: User = Depends(get_current_user)):
 
 
 @router.post("/run")
-async def run_read(req: SqlRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def run_read(req: SqlRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+                   ctx: dict = Depends(session_ctx)):
     """READ statements only. Anything else must go through /preview and /changes/{id}/confirm."""
     await _check_datasource(db, user, req.datasource_id)
     try:
-        r = await executor.read(user, req.sql)
+        r = await executor.read(user, req.sql, ctx={**ctx, "datasource_id": req.datasource_id})
     except executor.SafetyError as e:
         raise _http(e)
     return jsonable_encoder(r.__dict__)
 
 
 @router.post("/preview")
-async def preview(req: SqlRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def preview(req: SqlRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+                  ctx: dict = Depends(session_ctx)):
     await _check_datasource(db, user, req.datasource_id)
     try:
-        p = await executor.preview(user, req.sql, req.datasource_id)
+        p = await executor.preview(user, req.sql, req.datasource_id, ctx)
     except executor.SafetyError as e:
         raise _http(e)
     return jsonable_encoder({
@@ -83,25 +89,26 @@ async def preview(req: SqlRequest, user: User = Depends(get_current_user), db: A
 
 
 @router.post("/changes/{cr_id}/confirm")
-async def confirm(cr_id: str, req: ConfirmRequest, user: User = Depends(get_current_user)):
+async def confirm(cr_id: str, req: ConfirmRequest, user: User = Depends(get_current_user),
+                  ctx: dict = Depends(session_ctx)):
     try:
-        return cr_out(await executor.execute(user, cr_id, req.confirm, req.confirm_phrase))
+        return cr_out(await executor.execute(user, cr_id, req.confirm, req.confirm_phrase, ctx))
     except executor.SafetyError as e:
         raise _http(e)
 
 
 @router.post("/changes/{cr_id}/reject")
-async def reject(cr_id: str, user: User = Depends(get_current_user)):
+async def reject(cr_id: str, user: User = Depends(get_current_user), ctx: dict = Depends(session_ctx)):
     try:
-        return cr_out(await executor.reject(user, cr_id))
+        return cr_out(await executor.reject(user, cr_id, ctx))
     except executor.SafetyError as e:
         raise _http(e)
 
 
 @router.post("/changes/{cr_id}/undo")
-async def undo(cr_id: str, user: User = Depends(get_current_user)):
+async def undo(cr_id: str, user: User = Depends(get_current_user), ctx: dict = Depends(session_ctx)):
     try:
-        return cr_out(await executor.undo(user, cr_id))
+        return cr_out(await executor.undo(user, cr_id, ctx))
     except executor.SafetyError as e:
         raise _http(e)
     except LookupError as e:

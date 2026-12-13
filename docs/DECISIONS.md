@@ -84,3 +84,18 @@ unsafe on any shared deployment. Table renames and unnamed indexes are rejected 
 A preview creates a short-lived ChangeRequest (15 min) that is the confirmation token: it binds
 user, exact SQL hash and preview result. The audit log (Phase 3) records events and is never
 updated.
+
+### D16. Audit log: append-only by trigger, isolation by row-level security
+`audit_log` has BEFORE UPDATE/DELETE and BEFORE TRUNCATE triggers that raise, so not even app
+code running as the table owner can edit history. User-facing history queries run as
+`sqlsense_history_reader` with an RLS policy `user_id = current_setting('sqlsense.user_id')`,
+so a query that forgets its WHERE clause still only returns the caller's rows (tested).
+Rejected: filtering in the API only (one missed filter leaks everything). Admin views run as
+the owner, which bypasses RLS, behind a `require_admin` dependency.
+
+### D17. What gets logged, and in which transaction
+Reads, NL queries, uploads, previews (and refused previews), confirmations, executions,
+rejections and undos. A successful change writes its audit row *inside* the change's
+transaction, so a change can never commit without its log entry. Failures are logged in a
+separate transaction after the rollback (`rolled_back` with the error). The UI's session id is
+taken from an optional `X-Session-Id` header.
