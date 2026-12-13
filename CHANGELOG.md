@@ -2,6 +2,9 @@
 
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
+### Fixed (Phase 6)
+- Registrations at the same time could fail with HTTP 500 "tuple concurrently updated": each one granted USAGE on the shared `sqlsense_snapshots` schema. Provisioning now takes a transaction-scoped advisory lock before that grant.
+
 ### Added (Phase 5: frontend)
 - `docs/api-contract.md` covers every endpoint (direct SQL, history, versions, reports, saved queries, re-upload) and the exact stream format; `frontend/src/api/types.ts` mirrors it (D29).
 - API client keeps HTTP status on errors (`ApiError`), explains 410/429, and sends `X-Session-Id` per browser tab.

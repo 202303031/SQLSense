@@ -25,6 +25,9 @@ from backend.core.config import APP_ROLE, SANDBOX_RO_ROLE, SANDBOX_RW_ROLE, cfg
 
 SCHEMA_RE = re.compile(r"^u_[0-9a-f]{32}$|^eval_[a-z0-9_]{1,40}$")
 SNAPSHOT_SCHEMA = "sqlsense_snapshots"
+# Serializes GRANTs on objects every user shares (the snapshot schema's ACL is one catalog row;
+# two sessions granting on it at once fail with "tuple concurrently updated"). Held until commit.
+SHARED_GRANT_LOCK = 0x5351_4C53_4752_4E54  # "SQLSGRNT"
 
 
 def check_schema(schema_name: str) -> str:
@@ -59,6 +62,7 @@ def provision_sql(schema_name: str) -> list[str]:
         f"GRANT USAGE, CREATE ON SCHEMA {s} TO {rw}",
         f"ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT SELECT ON TABLES TO {ro}",
         f"ALTER DEFAULT PRIVILEGES FOR ROLE {rw} IN SCHEMA {s} GRANT SELECT ON TABLES TO {ro}",
+        f"SELECT pg_advisory_xact_lock({SHARED_GRANT_LOCK})",
         # Name lookup only: a snapshot or staged upload is readable only by its owner's _ro role,
         # which gets SELECT on it when it is created (backend/safety/versions.py, replace.py).
         f"""DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace WHERE nspname = '{SNAPSHOT_SCHEMA}')

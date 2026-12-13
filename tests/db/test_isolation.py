@@ -35,3 +35,16 @@ async def test_read_only_role_cannot_write():
     async with sandbox.ro_session(schema) as session:
         with pytest.raises(Exception, match="permission denied|read-only transaction"):
             await session.execute(text("DELETE FROM secret_data"))
+
+
+async def test_concurrent_registrations_succeed(client):
+    """Provisioning grants USAGE on the shared snapshot schema; two sessions updating its ACL at
+    once used to fail with "tuple concurrently updated" (HTTP 500)."""
+    import asyncio
+
+    async def one(i: int):
+        return await client.post("/api/auth/register",
+                                  json={"email": f"conc{i}-{uuid.uuid4().hex[:8]}@test.io", "password": "pw-123456"})
+
+    responses = await asyncio.gather(*(one(i) for i in range(8)))
+    assert [r.status_code for r in responses] == [200] * 8, [r.text for r in responses if r.status_code != 200]
