@@ -1,107 +1,163 @@
 import { useAuthStore } from '../store/useAuthStore';
-import type { 
-  AuthResponse, Datasource, LoginRequest, PreviewResponse, Problem, 
-  QueryRequest, QueryRun, QuerySSEEvent, RegisterRequest, SchemaResponse 
+import { parseSSE, textChunks } from './sse';
+import type {
+  AuthResponse, ChangeRequest, ClassifyResult, Datasource, HistoryDiff, HistoryFilters, HistoryPage,
+  LoginRequest, PreviewResponse, Problem, QueryRequest, QueryRun, QuerySSEEvent, ReadResult,
+  RegisterRequest, ReuploadResponse, SavedQuery, SavedQueryIn, SavedQueryPatch, SchemaResponse,
+  TablePreview, TableVersion, VersionReport,
 } from './types';
 
-function getHeaders(isFormData = false): HeadersInit {
-  const token = useAuthStore.getState().token;
-  const headers: Record<string, string> = {};
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  if (!isFormData) headers['Content-Type'] = 'application/json';
-  return headers;
+/** An HTTP error from the API, with the status kept so callers can tell 403/409/410/429 apart. */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+
+  /** A message for people: the server's own detail, with a hint for the statuses that need one. */
+  get userMessage(): string {
+    switch (this.status) {
+      case 410: return `${this.message} (no longer available)`;
+      case 429: return 'Too many queries are running for your account. Wait for one to finish and try again.';
+      default: return this.message;
+    }
+  }
 }
 
-async function fetchApi(path: string, options: RequestInit = {}) {
-  const res = await fetch(`/api${path}`, options);
-  if (!res.ok) {
-    const error = await res.json().catch(() => ({}));
-    throw new Error(error.detail || `Request failed with status ${res.status}`);
+export function errorMessage(err: unknown): string {
+  if (err instanceof ApiError) return err.userMessage;
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
+async function toApiError(res: Response): Promise<ApiError> {
+  const body = await res.json().catch(() => ({}));
+  const detail = body?.detail;
+  const message = typeof detail === 'string' ? detail
+    : Array.isArray(detail) ? detail.map((d: { msg?: string }) => d.msg ?? String(d)).join('; ')
+    : `Request failed with status ${res.status}`;
+  return new ApiError(res.status, message);
+}
+
+/** One id per browser tab: the audit log groups a tab's actions by it (X-Session-Id). */
+export function sessionId(): string {
+  const key = 'sqlsense-session-id';
+  let id = sessionStorage.getItem(key);
+  if (!id) {
+    id = crypto.randomUUID();
+    sessionStorage.setItem(key, id);
   }
-  if (res.status === 204) return null;
-  return res.json();
+  return id;
+}
+
+function headers(json = true): Record<string, string> {
+  const h: Record<string, string> = { 'X-Session-Id': sessionId() };
+  const token = useAuthStore.getState().token;
+  if (token) h['Authorization'] = `Bearer ${token}`;
+  if (json) h['Content-Type'] = 'application/json';
+  return h;
+}
+
+async function request<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+  const { json, ...rest } = init;
+  const isForm = rest.body instanceof FormData;
+  const res = await fetch(`/api${path}`, {
+    ...rest,
+    headers: { ...headers(!isForm), ...(rest.headers as Record<string, string> | undefined) },
+    body: json !== undefined ? JSON.stringify(json) : rest.body,
+  });
+  if (!res.ok) throw await toApiError(res);
+  if (res.status === 204) return null as T;
+  return res.json() as Promise<T>;
+}
+
+const get = <T>(path: string) => request<T>(path);
+const post = <T>(path: string, json?: unknown) => request<T>(path, { method: 'POST', json: json ?? {} });
+
+function qs(params: Record<string, string | number | undefined | null>): string {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
+  const s = p.toString();
+  return s ? `?${s}` : '';
 }
 
 export const api = {
   auth: {
-    register: (req: RegisterRequest): Promise<AuthResponse> => 
-      fetchApi('/auth/register', { method: 'POST', body: JSON.stringify(req), headers: getHeaders() }),
-    login: (req: LoginRequest): Promise<AuthResponse> => 
-      fetchApi('/auth/login', { method: 'POST', body: JSON.stringify(req), headers: getHeaders() }),
-    me: (): Promise<{ user: { id: string, email: string } }> => 
-      fetchApi('/auth/me', { headers: getHeaders() })
+    register: (req: RegisterRequest) => post<AuthResponse>('/auth/register', req),
+    login: (req: LoginRequest) => post<AuthResponse>('/auth/login', req),
+    me: () => get<{ user: { id: string; email: string } }>('/auth/me'),
   },
-  
+
   datasources: {
-    list: (): Promise<Datasource[]> => fetchApi('/datasources', { headers: getHeaders() }),
-    upload: async (file: File, name: string): Promise<Datasource> => {
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('name', name);
-      return fetchApi('/datasources/upload', { method: 'POST', body: formData, headers: getHeaders(true) });
+    list: () => get<Datasource[]>('/datasources'),
+    upload: (file: File, name: string) => {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('name', name);
+      return request<Datasource>('/datasources/upload', { method: 'POST', body: form });
     },
-    delete: (id: string): Promise<void> => fetchApi(`/datasources/${id}`, { method: 'DELETE', headers: getHeaders() }),
-    schema: (id: string): Promise<SchemaResponse> => fetchApi(`/datasources/${id}/schema`, { headers: getHeaders() }),
-    preview: (id: string, table: string, limit: number = 100): Promise<PreviewResponse> => 
-      fetchApi(`/datasources/${id}/preview?table=${encodeURIComponent(table)}&limit=${limit}`, { headers: getHeaders() })
+    /** Stage new data for one table. Nothing changes until the returned change request is confirmed. */
+    reupload: (id: string, file: File, table?: string) => {
+      const form = new FormData();
+      form.append('file', file);
+      if (table) form.append('table', table);
+      return request<ReuploadResponse>(`/datasources/${id}/reupload`, { method: 'POST', body: form });
+    },
+    delete: (id: string) => request<void>(`/datasources/${id}`, { method: 'DELETE' }),
+    schema: (id: string) => get<SchemaResponse>(`/datasources/${id}/schema`),
+    preview: (id: string, table: string, limit = 100) =>
+      get<TablePreview>(`/datasources/${id}/preview${qs({ table, limit })}`),
+    versions: (id: string) => get<TableVersion[]>(`/datasources/${id}/versions`),
   },
-  
+
+  sql: {
+    classify: (sql: string, datasourceId?: string) =>
+      post<ClassifyResult>('/sql/classify', { sql, datasource_id: datasourceId }),
+    run: (sql: string, datasourceId?: string) =>
+      post<ReadResult>('/sql/run', { sql, datasource_id: datasourceId }),
+    preview: (sql: string, datasourceId?: string) =>
+      post<PreviewResponse>('/sql/preview', { sql, datasource_id: datasourceId }),
+    confirm: (changeId: string, confirmPhrase?: string) =>
+      post<ChangeRequest>(`/sql/changes/${changeId}/confirm`, { confirm: true, confirm_phrase: confirmPhrase ?? null }),
+    reject: (changeId: string) => post<ChangeRequest>(`/sql/changes/${changeId}/reject`),
+    undo: (changeId: string) => post<ChangeRequest>(`/sql/changes/${changeId}/undo`),
+    change: (changeId: string) => get<ChangeRequest>(`/sql/changes/${changeId}`),
+  },
+
+  history: {
+    list: (f: HistoryFilters = {}) => get<HistoryPage>(`/history${qs({ ...f })}`),
+    diff: (entryId: string) => get<HistoryDiff>(`/history/${entryId}/diff`),
+  },
+
+  versions: {
+    report: (versionId: string) => get<VersionReport>(`/versions/${versionId}/report`),
+  },
+
+  savedQueries: {
+    list: (datasourceId?: string) => get<SavedQuery[]>(`/saved-queries${qs({ datasource_id: datasourceId })}`),
+    create: (q: SavedQueryIn) => post<SavedQuery>('/saved-queries', q),
+    update: (id: string, patch: SavedQueryPatch) => request<SavedQuery>(`/saved-queries/${id}`, { method: 'PATCH', json: patch }),
+    delete: (id: string) => request<{ status: string }>(`/saved-queries/${id}`, { method: 'DELETE' }),
+  },
+
   practice: {
-    list: (): Promise<Problem[]> => fetchApi('/practice/problems', { headers: getHeaders() }),
-    get: (id: string): Promise<Problem> => fetchApi(`/practice/problems/${id}`, { headers: getHeaders() }),
-    attempt: (id: string, sql: string) => 
-      fetchApi(`/practice/problems/${id}/attempt`, { method: 'POST', body: JSON.stringify({ sql }), headers: getHeaders() })
+    list: () => get<Problem[]>('/practice/problems'),
+    get: (id: string) => get<Problem>(`/practice/problems/${id}`),
+    attempt: (id: string, sql: string) => post(`/practice/problems/${id}/attempt`, { sql }),
   },
-  
+
   query: {
-    history: (datasourceId: string): Promise<QueryRun[]> => 
-      fetchApi(`/query/history?datasource_id=${datasourceId}`, { headers: getHeaders() }),
-      
-    runStream: async function* (req: QueryRequest): AsyncGenerator<QuerySSEEvent> {
-      const res = await fetch('/api/query', {
-        method: 'POST',
-        headers: getHeaders(),
-        body: JSON.stringify(req)
-      });
-      
-      if (!res.ok) {
-        const error = await res.json().catch(() => ({}));
-        throw new Error(error.detail || `Query request failed with status ${res.status}`);
-      }
-      
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error('No readable stream returned by the server');
-      
-      const decoder = new TextDecoder();
-      let buffer = '';
-      
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        
-        // Keep the last incomplete line in the buffer
-        buffer = lines.pop() || '';
-        
-        let currentEventData = '';
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            currentEventData = line.substring(6);
-          } else if (line === '') {
-            if (currentEventData) {
-              yield JSON.parse(currentEventData) as QuerySSEEvent;
-              currentEventData = '';
-            }
-          }
-        }
-      }
-      
-      // Flush any remaining data in the buffer
-      if (buffer && buffer.startsWith('data: ')) {
-         yield JSON.parse(buffer.substring(6)) as QuerySSEEvent;
-      }
-    }
-  }
+    history: (datasourceId: string) => get<QueryRun[]>(`/query/history${qs({ datasource_id: datasourceId })}`),
+
+    /** POST /api/query as a stream of step events. Aborting `signal` cancels the request. */
+    runStream: async function* (req: QueryRequest, signal?: AbortSignal): AsyncGenerator<QuerySSEEvent> {
+      const res = await fetch('/api/query', { method: 'POST', headers: headers(), body: JSON.stringify(req), signal });
+      if (!res.ok) throw await toApiError(res);
+      if (!res.body) throw new Error('No readable stream returned by the server');
+      for await (const ev of parseSSE(textChunks(res.body))) yield ev as QuerySSEEvent;
+    },
+  },
 };

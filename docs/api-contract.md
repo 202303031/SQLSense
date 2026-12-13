@@ -5,7 +5,15 @@
 > contract. Neither side may change the contract unilaterally — if a change is needed,
 > update this file first, then both sides.
 
+Every request except register/login carries `Authorization: Bearer <token>`. The frontend also
+sends `X-Session-Id` (one UUID per browser tab); the audit log groups a session's actions by it.
+Errors are `{detail}` with the HTTP status: 400 rejected or invalid SQL, 403 not allowed for
+this user, 404 not found (also for other users' objects), 409 conflict or expired preview,
+410 undo no longer possible, 422 invalid body, 429 too many concurrent queries for this user.
+
 ## Endpoint summary
+
+### Auth, datasources, NL queries, practice
 
 | Method | Path | Request | Response |
 |--------|------|---------|----------|
@@ -14,29 +22,71 @@
 | GET | `/api/auth/me` | — | `{user}` |
 | GET | `/api/datasources` | — | `Datasource[]` |
 | POST | `/api/datasources/upload` | `multipart(file, name)` | `Datasource` |
-| DELETE | `/api/datasources/{id}` | — | `204` |
+| POST | `/api/datasources/{id}/reupload` | `multipart(file, table?)` | `ReuploadResponse` |
+| DELETE | `/api/datasources/{id}` | — | `{status}` |
 | GET | `/api/datasources/{id}/schema` | — | `{tables: TableSchema[]}` |
 | GET | `/api/datasources/{id}/preview` | `?table=&limit=` | `{columns, rows}` |
+| GET | `/api/datasources/{id}/versions` | — | `TableVersion[]` (by table, newest first) |
 | POST | `/api/query` | `{datasource_id, question}` | SSE stream |
 | GET | `/api/query/history` | `?datasource_id=` | `QueryRun[]` |
 | GET | `/api/practice/problems` | — | `Problem[]` |
 | GET | `/api/practice/problems/{id}` | — | `Problem (+ datasource_id)` |
 | POST | `/api/practice/problems/{id}/attempt` | `{sql}` | `{passed, expected_shape, diff}` |
 
+`reupload`: `table` is required when the datasource has more than one table. Nothing changes until
+the returned change request is confirmed through `/api/sql/changes/{id}/confirm`.
+
+### Direct SQL with the safety layer
+
+| Method | Path | Request | Response |
+|--------|------|---------|----------|
+| POST | `/api/sql/classify` | `{sql, datasource_id?}` | `ClassifyResult` |
+| POST | `/api/sql/run` | `{sql, datasource_id?}` | `ReadResult` (READ statements only) |
+| POST | `/api/sql/preview` | `{sql, datasource_id?}` | `PreviewResponse` (dry run, creates a change request) |
+| POST | `/api/sql/changes/{id}/confirm` | `{confirm: true, confirm_phrase?}` | `ChangeRequest` |
+| POST | `/api/sql/changes/{id}/reject` | — | `ChangeRequest` |
+| POST | `/api/sql/changes/{id}/undo` | — | `ChangeRequest` (410 if the before-image is gone) |
+| GET | `/api/sql/changes/{id}` | — | `ChangeRequest` |
+
+`confirmation` is `none` (reads), `confirm`, or `type_table_name`: the request must then send
+`confirm_phrase` equal to the target table's name. A preview expires at `expires_at`.
+
+### History, versions, change reports, saved queries
+
+| Method | Path | Request | Response |
+|--------|------|---------|----------|
+| GET | `/api/history` | `?datasource_id=&action_type=&status=&statement_class=&table=&date_from=&date_to=&limit=&offset=` | `{total, items: HistoryEntry[]}` (own entries only) |
+| GET | `/api/history/{id}/diff` | — | `HistoryDiff` |
+| GET | `/api/admin/history` | same filters + `user_id=&email=` | `{total, items}` (admins) |
+| GET | `/api/admin/history/export.csv` | same filters | CSV (admins) |
+| GET | `/api/versions/{id}/report` | — | `VersionReport` |
+| GET | `/api/saved-queries` | `?datasource_id=` | `SavedQuery[]` |
+| POST | `/api/saved-queries` | `{name, sql, datasource_id?, nl_question?, is_template?, parameters?}` | `SavedQuery` (201; read queries only) |
+| GET | `/api/saved-queries/{id}` | — | `SavedQuery` |
+| PATCH | `/api/saved-queries/{id}` | any of `{name, sql, nl_question, is_template, parameters}` | `SavedQuery` |
+| DELETE | `/api/saved-queries/{id}` | — | `{status}` |
+
+`SavedQuery.last_status` is `ok`, `changed`, `broken` or `unknown`, set when a change report on one
+of its tables re-checks it.
+
 ## SSE stream steps
 
-`POST /api/query` streams Server-Sent Events. Every event is
-`{step, status, payload, ts}` where `step` is one of:
+`POST /api/query` streams Server-Sent Events. Every event is `{step, status, payload?, ts}`.
+Each step sends `status: "running"` (no payload) when it starts and `status: "completed"` with
+its payload when it ends. `answer` and `error` are only sent as `completed`, and exactly one of
+them ends the stream; a stream that ends with neither was cut off.
 
 | Step | Payload |
 |------|---------|
 | `understand` | `{relevant_tables: string[]}` |
 | `generate` | `{sql: string}` |
 | `validate` | `{ok: boolean, reason?: string}` |
-| `execute` | `{row_count: number, duration_ms: number}` |
+| `execute` | `{row_count: number, duration_ms: number, db_error?: string}` |
 | `repair` | `{attempt: number, db_error: string, new_sql: string}` |
-| `answer` | `{columns, rows, sql, explanation, total_ms, tokens, cost_usd}` |
-| `error` | `{message, stage}` |
+| `answer` | `{columns, rows, sql, truncated, truncated_reason, explanation, total_ms, tokens, model_used}` |
+| `error` | `{message, stage, status_code?}` (`stage: "busy"`, `status_code: 429` when too many queries run) |
+
+`truncated_reason` is `row_limit`, `max_result_bytes` or `max_cell_chars`.
 
 ## Type definitions
 

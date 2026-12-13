@@ -7,7 +7,7 @@ import SchemaDrawer from '../components/workspace/SchemaDrawer';
 import { useQuery } from '@tanstack/react-query';
 
 export default function Workspace() {
-  const isSchemaDrawerOpen = useWorkspaceStore(state => state.isSchemaDrawerOpen);
+  const drawerTab = useWorkspaceStore(state => state.drawerTab);
   const activeDatasourceId = useWorkspaceStore(state => state.activeDatasourceId);
   const setActiveDatasource = useWorkspaceStore(state => state.setActiveDatasource);
   
@@ -37,7 +37,7 @@ export default function Workspace() {
       </div>
 
       {/* Right Drawer (Toggleable) */}
-      {isSchemaDrawerOpen && (
+      {drawerTab && (
         <div className="w-80 flex-shrink-0 border-l border-slate-hairline bg-slate-panel flex flex-col animate-fade-slide-in">
           <SchemaDrawer />
         </div>

@@ -4,7 +4,7 @@ import { api } from '../../api/client';
 import { X, Table as TableIcon } from 'lucide-react';
 
 export default function SchemaDrawer() {
-  const toggleSchemaDrawer = useWorkspaceStore(state => state.toggleSchemaDrawer);
+  const openDrawer = useWorkspaceStore(state => state.openDrawer);
   const activeDatasourceId = useWorkspaceStore(state => state.activeDatasourceId);
 
   const { data: schema, isLoading } = useQuery({
@@ -17,7 +17,7 @@ export default function SchemaDrawer() {
     <div className="flex flex-col h-full">
       <div className="p-4 border-b border-slate-hairline flex items-center justify-between">
         <h2 className="font-semibold text-white">Schema Explorer</h2>
-        <button onClick={toggleSchemaDrawer} className="text-primary-muted hover:text-white">
+        <button onClick={() => openDrawer(null)} className="text-primary-muted hover:text-white">
           <X className="w-5 h-5" />
         </button>
       </div>

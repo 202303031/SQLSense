@@ -17,7 +17,7 @@ function AutoAuthLoader({ children }: { children: React.ReactElement }) {
         let res;
         try {
           res = await api.auth.login({ email: "test@test.com", password: "password" });
-        } catch (e) {
+        } catch {
           res = await api.auth.register({ email: "test@test.com", password: "password" });
         }
         login(res.user, res.access_token);

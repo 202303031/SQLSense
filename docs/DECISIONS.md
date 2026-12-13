@@ -233,3 +233,12 @@ downgrade of `b7d2a9c4e611` used to run `DROP ROLE IF EXISTS sqlsense_history_re
 only drops its policies and revokes its grants, as `d1e2f3a4b5c6` already does for its roles.
 The upgrade creates the role only if it is missing, so downgrading and upgrading again works.
 A role left behind has no grants and cannot log in; removing it is a manual, deliberate step.
+
+### D29. The frontend follows the contract; one session id per tab
+The UI had been written against a mock (`frontend/src/api/mock.ts`) whose stream used
+`status: "done"`, while the server sends `"completed"`, so answers never appeared. The mock
+was deleted: `docs/api-contract.md` now documents every endpoint and the stream, and
+`frontend/src/api/types.ts` mirrors it. The stream is handled by `step` (`answer` / `error`),
+never by `status`; a stream that ends with neither is shown as cut off. Every request sends
+`X-Session-Id`, a UUID kept in `sessionStorage`, so the audit log groups one tab's actions
+(a new tab or a reload in a new tab is a new session; a reload in the same tab is not).

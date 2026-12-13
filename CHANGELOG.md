@@ -2,6 +2,20 @@
 
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
+### Added (Phase 5: frontend)
+- `docs/api-contract.md` covers every endpoint (direct SQL, history, versions, reports, saved queries, re-upload) and the exact stream format; `frontend/src/api/types.ts` mirrors it (D29).
+- API client keeps HTTP status on errors (`ApiError`), explains 410/429, and sends `X-Session-Id` per browser tab.
+- Frontend tests with Vitest (`npm test`): SSE parsing, stream handling, client errors.
+
+### Fixed (Phase 5)
+- NL answers never appeared: the UI waited for `status: "done"`, the server sends `"completed"`. Errors now show the server's message, and a cut-off stream is reported instead of spinning forever.
+- The agent trace read the payload of "running" events, which have none.
+- Results show when they were truncated (row limit, size limit, long values) and which model answered; the removed `cost_usd` is no longer shown.
+- Stop now cancels the HTTP request instead of only ignoring further events.
+
+### Removed (Phase 5)
+- `frontend/src/api/mock.ts` (unused, and it encoded the wrong stream format).
+
 ### Security (sandbox SQL execution)
 - Migration `d1e2f3a4b5c6` (PostgreSQL 16+, run as a superuser) creates login roles `sqlsense_app` (API runtime, not a superuser), `sqlsense_sandbox_ro` and `sqlsense_sandbox_rw`, with grants, RLS policies and database-enforced limits (D23, D24).
 - Every read of user or LLM SQL now runs on the read-only sandbox role: `/api/sql/run`, the agent's validate and execute steps, datasource preview, change-report comparisons and preview samples. Preview dry runs run on the read-write sandbox role and are always rolled back.

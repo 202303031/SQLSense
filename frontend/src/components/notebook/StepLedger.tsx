@@ -1,78 +1,69 @@
 import type { QuerySSEEvent } from '../../api/types';
+import type { CellStatus } from '../../store/cells';
 
 interface Props {
   events: QuerySSEEvent[];
-  status: 'running' | 'done' | 'error' | 'cancelled';
+  status: CellStatus;
 }
 
+function summary(ev: QuerySSEEvent): string {
+  switch (ev.step) {
+    case 'understand': return `Found ${ev.payload?.relevant_tables?.length ?? 0} relevant tables`;
+    case 'generate': return 'Generated SQL';
+    case 'validate': return ev.payload?.ok ? 'Validated' : `Validation failed: ${ev.payload?.reason ?? ''}`;
+    case 'execute': return ev.payload?.db_error
+      ? `Database error: ${ev.payload.db_error}`
+      : `${ev.payload?.row_count ?? 0} rows in ${ev.payload?.duration_ms ?? 0}ms`;
+    case 'repair': return `Attempt ${ev.payload?.attempt ?? '?'}: ${ev.payload?.db_error ?? ''}`;
+    case 'answer': return 'Answer ready';
+    case 'error': return ev.payload?.message ?? 'Failed';
+  }
+}
+
+/** The agent's steps. Each step sends "running" then "completed"; only completed steps are listed,
+ *  plus the step in progress while the cell runs. */
 export default function StepLedger({ events, status }: Props) {
-  // If no events yet and it's running, show a placeholder
+  const done = events.filter((e) => e.status === 'completed');
+  const last = events[events.length - 1];
+  const current = status === 'running' && last?.status === 'running' ? last.step : null;
+
   if (events.length === 0 && status === 'running') {
     return (
       <div className="relative pl-4 py-1">
-        {/* Active drawing line */}
         <div className="absolute left-0 top-0 w-0.5 bg-accent-cyan origin-top animate-draw-down" />
-        <div className="text-xs font-mono text-primary-muted animate-pulse">
-          agent connecting...
-        </div>
+        <div className="text-xs font-mono text-primary-muted animate-pulse">agent connecting...</div>
       </div>
     );
   }
 
   return (
     <div className="relative pl-4 space-y-1.5 py-1">
-      {/* Background track line */}
       <div className="absolute left-0 top-0 bottom-0 w-0.5 bg-slate-hairline rounded-full" />
-      
-      {/* Active progress line over the track */}
       {status === 'running' && (
         <div className="absolute left-0 top-0 w-0.5 bg-accent-cyan origin-top animate-draw-down rounded-full" />
       )}
-      {/* Completed line */}
-      {status === 'done' && (
-        <div className="absolute left-0 top-0 bottom-0 w-0.5 bg-primary-muted opacity-50 rounded-full" />
-      )}
-      {/* Error line */}
-      {status === 'error' && (
-        <div className="absolute left-0 top-0 bottom-0 w-0.5 bg-semantic-error rounded-full" />
-      )}
+      {status === 'done' && <div className="absolute left-0 top-0 bottom-0 w-0.5 bg-primary-muted opacity-50 rounded-full" />}
+      {status === 'error' && <div className="absolute left-0 top-0 bottom-0 w-0.5 bg-semantic-error rounded-full" />}
 
-      {events.map((ev, i) => {
-        const isRepair = ev.step === 'repair';
-        const isError = ev.step === 'error' || ev.status === 'error';
-        
+      {done.map((ev, i) => {
+        const failed = ev.step === 'error' || (ev.step === 'validate' && !ev.payload?.ok)
+          || (ev.step === 'execute' && !!ev.payload?.db_error);
         return (
-          <div 
-            key={`${ev.step}-${i}`} 
+          <div
+            key={`${ev.step}-${i}`}
             className={`text-xs font-mono flex items-start gap-2 animate-fade-slide-in ${
-              isRepair ? 'pl-4 text-semantic-amber' : 
-              isError ? 'text-semantic-error' : 
-              'text-primary-muted'
+              ev.step === 'repair' ? 'pl-4 text-semantic-amber' : failed ? 'text-semantic-error' : 'text-primary-muted'
             }`}
           >
-            {/* The bullet / step indicator */}
-            <span className="w-[80px] shrink-0 font-semibold">
-              {ev.step}
-            </span>
-            
-            {/* Payload summary */}
-            <span className="truncate flex-1 opacity-80">
-              {ev.step === 'understand' && `Found ${ev.payload.relevant_tables?.length || 0} tables`}
-              {ev.step === 'generate' && `Generated SQL`}
-              {ev.step === 'validate' && ev.payload.ok && `Validated ok`}
-              {ev.step === 'validate' && !ev.payload.ok && `Validation failed: ${ev.payload.reason}`}
-              {ev.step === 'execute' && `Executed in ${ev.payload.duration_ms}ms`}
-              {ev.step === 'repair' && `Attempt ${ev.payload.attempt}: ${ev.payload.db_error}`}
-              {ev.step === 'answer' && `Constructing response`}
-              {ev.step === 'error' && ev.payload.message}
-            </span>
+            <span className="w-[80px] shrink-0 font-semibold">{ev.step}</span>
+            <span className="truncate flex-1 opacity-80" title={summary(ev)}>{summary(ev)}</span>
           </div>
         );
       })}
 
-      {status === 'running' && events.length > 0 && (
+      {status === 'running' && (
         <div className="text-xs font-mono text-accent-cyan animate-pulse flex items-start gap-2 pt-1">
-          <span className="w-[80px] shrink-0">...</span>
+          <span className="w-[80px] shrink-0">{current ?? '...'}</span>
         </div>
       )}
     </div>
