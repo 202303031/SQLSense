@@ -24,3 +24,13 @@ embedding:
 ingest:
   max_file_size_mb: 50
   max_columns: 200
+
+safety:
+  # Admins always may run DDL; set true to let every user create/drop indexes and tables.
+  users_can_run_ddl: false
+  write_timeout_seconds: 60
+  work_mem: "64MB"              # per-operation memory cap for user queries
+  # Undo snapshots (see backend/safety/versions.py)
+  snapshot_max_rows: 2000000    # larger tables can still be changed, but without undo
+  snapshot_keep_versions: 20
+  snapshot_max_age_days: 30

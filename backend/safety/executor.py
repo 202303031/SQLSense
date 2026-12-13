@@ -1,0 +1,360 @@
+"""The only path by which user or LLM SQL touches user data.
+
+read()     READ statements: read-only role, timeout, row limit.
+preview()  anything that mutates: dry-run inside a transaction that is rolled back, to count
+           affected rows; stores a ChangeRequest the user must confirm.
+execute()  a confirmed ChangeRequest: snapshot -> run as the user's read-write role -> new
+           table version, all in one transaction (rolled back on any error).
+undo()     restore the version a change superseded (only the newest change per table).
+"""
+from __future__ import annotations
+
+import hashlib
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import sqlglot.expressions as exp
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.core.config import cfg
+from backend.db.database import AsyncSessionLocal
+from backend.db.isolation import reset_scope, set_user_scope, user_session
+from backend.db.models import ChangeRequest, TableVersion, User
+from backend.safety import versions
+from backend.safety.classifier import Classification, StatementClass, classify
+from backend.safety.policy import DML_KINDS, decide
+
+INVERSE_SQL_KINDS = {"create_index", "drop_index", "analyze"}
+CREATE_KINDS = {"create_table", "select_into"}
+PREVIEW_TTL = timedelta(minutes=15)
+SAMPLE_ROWS = 10
+
+
+class SafetyError(Exception):
+    status_code = 400
+
+
+class Forbidden(SafetyError):
+    status_code = 403
+
+
+class NotFound(SafetyError):
+    status_code = 404
+
+
+class Conflict(SafetyError):
+    status_code = 409
+
+
+class Gone(SafetyError):
+    status_code = 410
+
+
+def user_sql(sql: str):
+    """text() for arbitrary SQL: escape ':' so SQLAlchemy doesn't read ':word' as a bind param."""
+    return text(sql.replace(":", "\\:"))
+
+
+def sql_hash(sql: str) -> str:
+    return hashlib.sha256(sql.encode()).hexdigest()
+
+
+def _err(e: Exception) -> str:
+    return str(getattr(e, "orig", None) or e).strip().splitlines()[0][:500]
+
+
+@dataclass
+class ReadResult:
+    columns: list[str]
+    rows: list[list[Any]]
+    row_count: int
+    truncated: bool
+    duration_ms: int
+    sql: str
+
+
+@dataclass
+class PreviewResult:
+    change_request_id: str
+    classification: Classification
+    confirmation: str
+    affected_rows: int
+    table_rows: dict[str, int]
+    sample_before: dict[str, Any] | None
+    undo_available: bool
+    warnings: list[str] = field(default_factory=list)
+    expires_at: datetime | None = None
+
+
+# ----------------------------------------------------------------------------- reads
+
+async def read(user: User, sql: str, row_limit: int | None = None) -> ReadResult:
+    c = classify(sql)
+    if c.statement_class != StatementClass.READ:
+        raise SafetyError(f"Not a read-only query ({c.statement_class.value}): use preview + confirm")
+    limit = row_limit or int(cfg("agent", "row_limit", default=1000))
+    start = time.monotonic()
+    async with user_session(user.schema_name, "ro") as s:
+        try:
+            result = await s.execute(user_sql(c.sql))
+        except Exception as e:
+            raise SafetyError(_err(e)) from e
+        columns = list(result.keys())
+        rows = [list(r) for r in result.fetchmany(limit + 1)]
+    truncated = len(rows) > limit
+    rows = rows[:limit]
+    return ReadResult(columns, rows, len(rows), truncated, int((time.monotonic() - start) * 1000), c.sql)
+
+
+# ----------------------------------------------------------------------------- preview
+
+async def _owned_tables(s: AsyncSession, user: User) -> set[str]:
+    rows = await s.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = :s"), {"s": user.schema_name})
+    return {r[0] for r in rows}
+
+
+async def _index_table(s: AsyncSession, schema: str, index: str) -> str | None:
+    return (await s.execute(text("SELECT tablename FROM pg_indexes WHERE schemaname = :s AND indexname = :i"),
+                            {"s": schema, "i": index})).scalar()
+
+
+def _inverse_sql(c: Classification, index_def: str | None) -> str | None:
+    if c.kind == "create_index":
+        name = sqlglot_index_name(c.sql)
+        return f'DROP INDEX IF EXISTS "{name}"' if name else None
+    if c.kind == "drop_index":
+        return index_def
+    return None  # analyze: nothing to undo
+
+
+def sqlglot_index_name(sql: str) -> str | None:
+    import sqlglot
+    node = sqlglot.parse_one(sql, read="postgres")
+    return node.this.name if isinstance(node, exp.Create) and isinstance(node.this, exp.Index) else None
+
+
+async def preview(user: User, sql: str, datasource_id: str | None) -> PreviewResult:
+    c = classify(sql)
+    pol = decide(c, user.role)
+    if not pol.allowed:
+        raise Forbidden(pol.reason or "Not allowed") if c.statement_class != StatementClass.REJECTED else SafetyError(pol.reason)
+    if not pol.needs_preview:
+        raise SafetyError("Read-only queries run directly; no preview needed")
+
+    warnings = list(c.reasons)
+    schema = user.schema_name
+    async with AsyncSessionLocal() as s:
+        owned = await _owned_tables(s, user)
+        index_def = None
+        targets = list(c.target_tables)
+        if c.kind == "drop_index":
+            table = await _index_table(s, schema, targets[0]) if targets else None
+            if not table:
+                raise NotFound(f"Index {targets[0] if targets else '?'} not found")
+            index_def = (await s.execute(text(
+                "SELECT indexdef FROM pg_indexes WHERE schemaname = :s AND indexname = :i"),
+                {"s": schema, "i": targets[0]})).scalar()
+            targets = [table]
+        for t in targets:
+            if c.kind in CREATE_KINDS:
+                if t in owned:
+                    raise Conflict(f"Table {t} already exists")
+            elif t not in owned:
+                raise NotFound(f"Table {t} not found")
+
+        table_rows = {t: (await versions.table_state(s, schema, t)).row_count for t in targets if t in owned}
+
+        sample = None
+        if c.kind in ("update", "delete") and c.where_sql and targets:
+            await set_user_scope(s, schema, "ro")
+            try:
+                r = await s.execute(user_sql(f'SELECT * FROM "{targets[0]}" WHERE {c.where_sql} LIMIT {SAMPLE_ROWS}'))
+                sample = {"columns": list(r.keys()), "rows": [list(x) for x in r.fetchall()]}
+            except Exception:
+                sample = None
+            await s.rollback()
+
+        # Dry run: execute for real as the user's read-write role, then roll back.
+        await set_user_scope(s, schema, "rw")
+        try:
+            result = await s.execute(user_sql(c.sql))
+            affected = max(int(result.rowcount or 0), 0)
+        except Exception as e:
+            raise SafetyError(f"Dry run failed: {_err(e)}") from e
+        finally:
+            await s.rollback()
+
+    if c.kind in ("drop_table", "truncate"):
+        affected = sum(table_rows.values())
+    if c.kind in ("update", "delete") and targets and affected and affected == table_rows.get(targets[0]):
+        warnings.append(f"This changes every row in {targets[0]} ({affected})")
+        c.statement_class = StatementClass.DANGEROUS
+        pol = decide(c, user.role)
+
+    if c.kind in INVERSE_SQL_KINDS:
+        undo_available = c.kind == "analyze" or _inverse_sql(c, index_def) is not None
+    else:
+        undo_available = all(n <= versions.snapshot_limit() for n in table_rows.values())
+        if not undo_available:
+            warnings.append(f"Table is larger than {versions.snapshot_limit():,} rows: this change cannot be undone")
+            pol.confirmation = "type_table_name"
+
+    cr = ChangeRequest(
+        id=str(uuid.uuid4()), user_id=user.id, datasource_id=datasource_id, sql=c.sql, sql_hash=sql_hash(c.sql),
+        statement_class=c.statement_class.value, kind=c.kind, target_tables=targets,
+        preview={"affected_rows": affected, "table_rows": table_rows, "sample_before": sample,
+                 "undo_available": undo_available, "warnings": warnings,
+                 "inverse_sql": _inverse_sql(c, index_def) if c.kind in INVERSE_SQL_KINDS else None},
+        confirm_phrase=targets[0] if pol.confirmation == "type_table_name" and targets else None,
+        status="previewed", expires_at=datetime.now(timezone.utc) + PREVIEW_TTL,
+    )
+    async with AsyncSessionLocal() as s:
+        s.add(cr)
+        await s.commit()
+    return PreviewResult(cr.id, c, pol.confirmation, affected, table_rows, sample, undo_available, warnings, cr.expires_at)
+
+
+# ----------------------------------------------------------------------------- execute
+
+async def _load_cr(s: AsyncSession, user: User, cr_id: str) -> ChangeRequest:
+    cr = (await s.execute(select(ChangeRequest).where(ChangeRequest.id == cr_id, ChangeRequest.user_id == user.id)
+                          .with_for_update())).scalars().first()
+    if not cr:  # also the answer for another user's change request: never reveal it exists
+        raise NotFound("Change request not found")
+    return cr
+
+
+async def reject(user: User, cr_id: str) -> ChangeRequest:
+    async with AsyncSessionLocal() as s:
+        cr = await _load_cr(s, user, cr_id)
+        if cr.status != "previewed":
+            raise Conflict(f"Change request is {cr.status}")
+        cr.status = "rejected"
+        await s.commit()
+        return cr
+
+
+async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | None = None) -> ChangeRequest:
+    if not confirm:
+        raise SafetyError("Confirmation required")
+    async with AsyncSessionLocal() as s:
+        cr = await _load_cr(s, user, cr_id)
+        if cr.status != "previewed":
+            raise Conflict(f"Change request is already {cr.status}")
+        if cr.expires_at < datetime.now(timezone.utc):
+            cr.status = "expired"
+            await s.commit()
+            raise Gone("Preview expired; preview the statement again")
+        if cr.confirm_phrase and (confirm_phrase or "").strip() != cr.confirm_phrase:
+            raise SafetyError(f"Type the table name '{cr.confirm_phrase}' to confirm this change")
+        c = classify(cr.sql)  # re-check: policy may have changed or role been revoked since preview
+        if sql_hash(c.sql) != cr.sql_hash or not decide(c, user.role).allowed:
+            raise Forbidden("Statement no longer allowed")
+        await s.commit()  # release the row lock before the long transaction
+
+    schema = user.schema_name
+    start = time.monotonic()
+    async with AsyncSessionLocal() as s:
+        try:
+            cr = await _load_cr(s, user, cr_id)
+            parents: dict[str, TableVersion | None] = {}
+            for t in cr.target_tables:
+                parent = await versions.latest_version(s, user.id, t)
+                if parent is None and (await versions.table_state(s, schema, t, count_rows=False)).exists:
+                    # A table the app never versioned (e.g. created before v2): baseline it first.
+                    parent = await versions.record_version(s, user_id=user.id, schema=schema, table=t,
+                                                           action="baseline", datasource_id=cr.datasource_id, parent=None)
+                parents[t] = parent
+                if parent is not None and cr.kind not in INVERSE_SQL_KINDS:
+                    await versions.snapshot(s, schema, parent)
+
+            await set_user_scope(s, schema, "rw", timeout_s=int(cfg("safety", "write_timeout_seconds", default=60)))
+            result = await s.execute(user_sql(cr.sql))
+            rows = max(int(result.rowcount or 0), 0)
+            await reset_scope(s)
+
+            new_ids = []
+            for t, parent in parents.items():
+                v = await versions.record_version(
+                    s, user_id=user.id, schema=schema, table=t, action="ddl" if cr.kind not in DML_KINDS else "write",
+                    datasource_id=cr.datasource_id, parent=parent, change_request_id=cr.id)
+                new_ids.append(v.id)
+                await versions.prune(s, user.id, t)
+
+            cr.status, cr.rows_affected, cr.version_ids = "executed", rows, new_ids
+            cr.executed_at = datetime.now(timezone.utc)
+            cr.preview = {**(cr.preview or {}), "duration_ms": int((time.monotonic() - start) * 1000)}
+            await s.commit()
+            return cr
+        except SafetyError:
+            await s.rollback()
+            raise
+        except Exception as e:
+            await s.rollback()
+            msg = _err(e)
+            async with AsyncSessionLocal() as s2:
+                failed = await _load_cr(s2, user, cr_id)
+                failed.status, failed.error = "failed", msg
+                await s2.commit()
+            raise SafetyError(f"Execution failed and was rolled back: {msg}") from e
+
+
+# ----------------------------------------------------------------------------- undo
+
+async def undo(user: User, cr_id: str) -> ChangeRequest:
+    schema = user.schema_name
+    async with AsyncSessionLocal() as s:
+        try:
+            cr = await _load_cr(s, user, cr_id)
+            if cr.status != "executed":
+                raise Conflict(f"Only executed changes can be undone (this one is {cr.status})")
+            if not (cr.preview or {}).get("undo_available", False):
+                raise Gone("This change was too large to snapshot and cannot be undone")
+
+            made = (await s.execute(select(TableVersion).where(TableVersion.id.in_(cr.version_ids or []))
+                                    )).scalars().all()
+            latest_of: dict[str, TableVersion] = {}
+            for v in made:
+                latest = await versions.latest_version(s, user.id, v.table_name)
+                # The table must still be in the state this change produced: either it is the
+                # newest version, or the newest version is an undo that restored exactly it.
+                if latest is None or not (latest.id == v.id or (latest.action == "undo" and latest.restored_from_id == v.id)):
+                    raise Conflict(f"{v.table_name} changed again after this; undo the newer change first")
+                latest_of[v.table_name] = latest
+
+            new_ids = []
+            for v in made:
+                latest = latest_of[v.table_name]
+                parent = await s.get(TableVersion, v.parent_id) if v.parent_id else None
+                if cr.kind in INVERSE_SQL_KINDS:
+                    inverse = (cr.preview or {}).get("inverse_sql")
+                    if inverse:
+                        await set_user_scope(s, schema, "rw")
+                        await s.execute(user_sql(inverse))
+                        await reset_scope(s)
+                elif parent is None:
+                    # The change created this table; undoing it removes the table.
+                    await s.execute(text(f'DROP TABLE IF EXISTS "{schema}"."{v.table_name}"'))
+                else:
+                    if not parent.snapshot_table and not parent.is_dropped:
+                        raise Gone(f"The snapshot for {v.table_name} v{parent.version} was pruned (retention limit)")
+                    await versions.snapshot(s, schema, latest)  # keep the undone state too (audit/redo)
+                    await versions.restore(s, schema, parent)
+                nv = await versions.record_version(s, user_id=user.id, schema=schema, table=v.table_name,
+                                                   action="undo", datasource_id=v.datasource_id, parent=latest,
+                                                   change_request_id=cr.id, restored_from=parent)
+                new_ids.append(nv.id)
+
+                await versions.prune(s, user.id, v.table_name)
+
+            cr.status = "undone"
+            cr.preview = {**(cr.preview or {}), "undo_version_ids": new_ids}
+            await s.commit()
+            return cr
+        except Exception:
+            await s.rollback()
+            raise

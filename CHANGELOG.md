@@ -2,6 +2,20 @@
 
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
+### Added (Phase 2: safe execution)
+- SQL classifier (`backend/safety/classifier.py`): READ / WRITE / DDL / DANGEROUS / REJECTED, using sqlglot's full tree.
+- `POST /api/sql/run` (reads), `/api/sql/preview` → `/api/sql/changes/{id}/confirm|reject|undo`.
+- Dry-run previews with affected-row counts and a sample of affected rows; typed confirmation for destructive statements.
+- Writes run in one transaction as a per-user read-write role; any error rolls back the change *and* its snapshot.
+- Versioned tables (`table_versions`): uploads are v1, each change adds a version; `GET /api/datasources/{id}/versions`.
+- One-click undo from snapshots (retention: 20 per table, 30 days, tables ≤ 2M rows).
+- `users.role` (`user`/`admin`), admins via `ADMIN_EMAILS`.
+- The agent's validate step uses the same classifier.
+
+### Changed (Phase 2)
+- Migration `a1c3e5f7b902` creates a `u_<id>_rw` role for each existing user and transfers their tables to it.
+- User tables are owned by the per-user read-write role instead of `app_owner`.
+
 ### Fixed (Phase 1: revive)
 - App failed to import on a fresh install: SQLAlchemy 2.1 needs `greenlet` explicitly. All deps now pinned (`backend/requirements.txt` lock, Python 3.12).
 - Register/login crashed: passlib is incompatible with bcrypt ≥ 4.1; now uses bcrypt directly.

@@ -26,6 +26,11 @@ class Settings(BaseSettings):
 
     config_path: Path = REPO_ROOT / "config.yaml"
     cors_origins: str = "http://localhost:5173"
+    # Comma-separated emails that get the admin role on registration.
+    admin_emails: str = ""
+
+    def is_admin_email(self, email: str) -> bool:
+        return email.strip().lower() in {e.strip().lower() for e in self.admin_emails.split(",") if e.strip()}
 
 
 @lru_cache

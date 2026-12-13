@@ -5,6 +5,7 @@ from datetime import datetime
 class User(BaseModel):
     id: str
     email: str
+    role: str = "user"
 
 class AuthResponse(BaseModel):
     access_token: str

@@ -12,6 +12,8 @@ from backend.db.database import AsyncSessionLocal
 from backend.db.isolation import get_isolated_session
 from backend.db.models import TableEmbedding
 from backend.ingest.describe import embed
+from backend.safety.classifier import StatementClass, classify
+from backend.safety.executor import user_sql
 
 MAX_ROWS_CONTEXT = 5
 
@@ -100,9 +102,11 @@ Return only the raw PostgreSQL query, no markdown and no explanation."""
 async def validate(state: AgentState) -> dict:
     start = time.time()
     try:
-        parsed = sqlglot.parse_one(state["sql"], read="postgres")
-        if not isinstance(parsed, (exp.Select, exp.Union)):
-            raise ValueError("Query must be a SELECT statement.")
+        verdict = classify(state["sql"])
+        if verdict.statement_class != StatementClass.READ:
+            reason = "; ".join(verdict.reasons) or f"{verdict.statement_class.value} statement"
+            raise ValueError(f"Only read-only queries can run here ({reason}).")
+        parsed = sqlglot.parse_one(verdict.sql, read="postgres")
 
         cte_names = {c.alias_or_name for c in parsed.find_all(exp.CTE)}
         allowed = set(state.get("relevant_tables", []))
@@ -116,7 +120,7 @@ async def validate(state: AgentState) -> dict:
 
         session = await get_isolated_session(state["schema_name"])
         try:
-            await session.execute(text(f"EXPLAIN {validated_sql}"))
+            await session.execute(user_sql(f"EXPLAIN {validated_sql}"))
         except Exception as db_err:
             raise ValueError(f"Database validation failed: {getattr(db_err, 'orig', db_err)}")
         finally:
@@ -133,7 +137,7 @@ async def execute(state: AgentState) -> dict:
     start = time.time()
     session = await get_isolated_session(state["schema_name"])
     try:
-        result = await session.execute(text(state["validated_sql"]))
+        result = await session.execute(user_sql(state["validated_sql"]))
         columns = list(result.keys())
         rows = [list(r) for r in result.fetchall()]
         return {"columns": columns, "rows": rows, "row_count": len(rows), "db_error": None,

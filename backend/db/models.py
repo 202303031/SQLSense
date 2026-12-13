@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Integer, DateTime, Boolean, ForeignKey, JSON
+from sqlalchemy import Column, String, Integer, DateTime, Boolean, ForeignKey, JSON, Text, UniqueConstraint, Index
 from pgvector.sqlalchemy import Vector
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -11,6 +11,7 @@ class User(Base):
     email = Column(String, unique=True, index=True, nullable=False)
     hashed_password = Column(String, nullable=False)
     schema_name = Column(String, unique=True, nullable=False) # e.g., "u_12345"
+    role = Column(String, nullable=False, server_default="user")  # "user" | "admin"
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     datasources = relationship("Datasource", back_populates="user", cascade="all, delete-orphan")
@@ -53,3 +54,57 @@ class TableEmbedding(Base):
     embedding = Column(Vector(384)) # all-MiniLM-L6-v2 outputs 384 dims
     
     datasource = relationship("Datasource")
+
+
+class TableVersion(Base):
+    """One row per state of a user table. The live table always holds the latest version.
+
+    When a change supersedes a version, that version's content is copied to
+    `sqlsense_snapshots.<snapshot_table>` first, so it can be restored (undo).
+    """
+    __tablename__ = "table_versions"
+    __table_args__ = (
+        UniqueConstraint("user_id", "table_name", "version", name="uq_table_versions_user_table_version"),
+        Index("ix_table_versions_lookup", "user_id", "table_name"),
+    )
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False)
+    datasource_id = Column(String, ForeignKey("datasources.id", ondelete="SET NULL"), nullable=True)
+    table_name = Column(String, nullable=False)
+    version = Column(Integer, nullable=False)
+    parent_id = Column(String, ForeignKey("table_versions.id"), nullable=True)
+    restored_from_id = Column(String, ForeignKey("table_versions.id"), nullable=True)
+    action = Column(String, nullable=False)  # upload | reupload | write | ddl | undo
+    change_request_id = Column(String, nullable=True)
+    row_count = Column(Integer, nullable=True)
+    columns = Column(JSON, nullable=True)      # [{"name", "type"}]
+    index_defs = Column(JSON, nullable=True)   # [CREATE INDEX ...] to rebuild on restore
+    is_dropped = Column(Boolean, nullable=False, server_default="false")
+    snapshot_table = Column(String, nullable=True)  # set once superseded; NULL for live or pruned
+    pruned_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class ChangeRequest(Base):
+    """Workflow state for a statement that needs preview + confirmation (mutable).
+    The immutable record of what happened is the audit log."""
+    __tablename__ = "change_requests"
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    datasource_id = Column(String, ForeignKey("datasources.id", ondelete="SET NULL"), nullable=True)
+    sql = Column(Text, nullable=False)
+    sql_hash = Column(String, nullable=False)
+    statement_class = Column(String, nullable=False)
+    kind = Column(String, nullable=False)
+    target_tables = Column(JSON, nullable=False)
+    preview = Column(JSON, nullable=True)
+    confirm_phrase = Column(String, nullable=True)   # required text for DANGEROUS statements
+    status = Column(String, nullable=False)  # previewed | executed | failed | rejected | expired
+    rows_affected = Column(Integer, nullable=True)
+    error = Column(Text, nullable=True)
+    version_ids = Column(JSON, nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    executed_at = Column(DateTime(timezone=True), nullable=True)

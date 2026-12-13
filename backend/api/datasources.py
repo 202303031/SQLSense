@@ -7,8 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.config import cfg
 from ..db.database import engine, get_db
-from ..db.isolation import get_isolated_session
-from ..db.models import Datasource, TableEmbedding, User
+from ..db.isolation import SNAPSHOT_SCHEMA, adopt_table, get_isolated_session
+from ..db.models import Datasource, TableEmbedding, TableVersion, User
+from ..safety import versions
 from ..ingest.csv_loader import IngestError, assert_identifier, ingest_csv, unique_table_name
 from ..ingest.describe import describe_table
 from .deps import get_current_user
@@ -64,6 +65,10 @@ async def upload_datasource(
     db.add(ds)
     await db.commit()
     await describe_table(schema_name, result.table_name, ds.id, db)
+    await adopt_table(db, schema_name, result.table_name)
+    await versions.record_version(db, user_id=current_user.id, schema=schema_name, table=result.table_name,
+                                  action="upload", datasource_id=ds.id, parent=None)
+    await db.commit()
     await db.refresh(ds)
     return ds
 
@@ -78,6 +83,12 @@ async def delete_datasource(
     schema_name = assert_identifier(current_user.schema_name)
     for t in await _tables_of(db, ds.id):
         await db.execute(text(f'DROP TABLE IF EXISTS "{schema_name}"."{assert_identifier(t)}"'))
+    # Deleting a datasource deletes its data, including undo snapshots. Version rows stay (history).
+    snaps = await db.execute(select(TableVersion).where(TableVersion.datasource_id == ds.id,
+                                                        TableVersion.snapshot_table.is_not(None)))
+    for v in snaps.scalars():
+        await db.execute(text(f'DROP TABLE IF EXISTS {SNAPSHOT_SCHEMA}."{v.snapshot_table}"'))
+        v.snapshot_table = None
     await db.execute(TableEmbedding.__table__.delete().where(TableEmbedding.datasource_id == ds.id))
     await db.delete(ds)
     await db.commit()
@@ -120,3 +131,21 @@ async def preview(
         return PreviewResponse(columns=list(result.keys()), rows=[list(r) for r in result.fetchall()])
     finally:
         await session.close()
+
+
+@router.get("/{datasource_id}/versions")
+async def list_versions(
+    datasource_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _owned_datasource(db, datasource_id, current_user)
+    rows = await db.execute(
+        select(TableVersion).where(TableVersion.datasource_id == datasource_id, TableVersion.user_id == current_user.id)
+        .order_by(TableVersion.table_name, TableVersion.version.desc()))
+    return [{
+        "id": v.id, "table": v.table_name, "version": v.version, "parent_id": v.parent_id, "action": v.action,
+        "change_request_id": v.change_request_id, "row_count": v.row_count, "columns": v.columns,
+        "is_dropped": v.is_dropped, "snapshot_stored": bool(v.snapshot_table), "pruned": v.pruned_at is not None,
+        "created_at": v.created_at,
+    } for v in rows.scalars()]

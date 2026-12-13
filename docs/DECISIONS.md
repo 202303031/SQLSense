@@ -44,3 +44,43 @@ and are deliberately not cleaned up, so tests can never drop a dev user's role.
 ### D9. Embeddings degrade instead of failing
 The embedding model loads lazily; if it can't (offline), tables are stored without vectors and
 `understand` falls back to all tables of the datasource. Upload no longer needs network at import.
+
+### D10. Classify with sqlglot, then execute the re-rendered SQL
+Every statement is parsed once and the *normalized* output is what runs, so the classified
+statement and the executed statement cannot differ (comment tricks, multi-statement payloads).
+The whole tree is walked: `WITH d AS (DELETE …) SELECT` and `SELECT … INTO` both parse as
+SELECT at the top. Rejected: regex/keyword checks (trivially bypassed), and trusting the LLM
+prompt "only SELECT". Schema-qualified names are rejected outright; user SQL never needs them.
+
+### D11. Preview by dry run, not by rewriting to COUNT(*)
+The statement really runs as the user's read-write role inside a transaction that is rolled
+back, and `rowcount` is the affected-row count. Rejected `SELECT COUNT(*) … WHERE` rewrites:
+they get joins, `USING`, subqueries and `INSERT … SELECT` wrong. Cost: sequences advance during
+a dry run. A WHERE that matches every row is escalated to DANGEROUS.
+
+### D12. Undo = table-level snapshots tied to versions
+Before a change, the live table is copied (`CREATE TABLE … AS TABLE`) into the private
+`sqlsense_snapshots` schema, in the same transaction as the change. Undo restores it: rows only
+if the structure is unchanged (keeps indexes and grants), otherwise rebuild plus saved index
+definitions. Rejected row-level before-images: uploaded CSV tables have no primary key, so
+UPDATEs can't be mapped back to rows. Limits: tables > `snapshot_max_rows` (2M) can still be
+changed but without undo (the user is told and must type the table name); the newest 20
+snapshots per table are kept for at most 30 days. Only the newest change on a table can be
+undone (stack order), so an undo never silently discards later changes.
+
+### D13. Per-user read-write role owns the user's tables
+Writes and DDL run as `u_<id>_rw`, which owns the tables (DROP/ALTER/CREATE INDEX need
+ownership) and has no rights outside its schema; reads stay on `u_<id>_ro`. Snapshots and
+version bookkeeping run as the app owner in the same transaction. Rejected running writes as
+the app owner (one bug away from touching every user's data).
+
+### D14. Policy: who may run what
+READ runs directly. WRITE needs preview + confirm. Every-row DML needs the table name typed.
+DDL is admin-only by default (`safety.users_can_run_ddl`), DROP/TRUNCATE/ALTER admin-only plus
+the typed table name. Admins come from `ADMIN_EMAILS`; rejected "first user is admin", which is
+unsafe on any shared deployment. Table renames and unnamed indexes are rejected for now.
+
+### D15. ChangeRequest (mutable) is separate from the audit log (append-only)
+A preview creates a short-lived ChangeRequest (15 min) that is the confirmation token: it binds
+user, exact SQL hash and preview result. The audit log (Phase 3) records events and is never
+updated.

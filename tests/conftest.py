@@ -128,3 +128,23 @@ async def ask(client, headers, datasource_id: str, question: str) -> list[dict]:
             if line.startswith("data: "):
                 events.append(json.loads(line[6:]))
     return events
+
+
+async def make_admin(client, headers) -> None:
+    from sqlalchemy import text
+    from backend.db.database import AsyncSessionLocal
+
+    me = (await client.get("/api/auth/me", headers=headers)).json()["user"]
+    async with AsyncSessionLocal() as s:
+        await s.execute(text("UPDATE users SET role = 'admin' WHERE id = :id"), {"id": me["id"]})
+        await s.commit()
+
+
+async def run_sql(client, headers, sql: str, ds: str | None = None):
+    return await client.post("/api/sql/run", headers=headers, json={"sql": sql, "datasource_id": ds})
+
+
+async def rows_of(client, headers, sql: str) -> list:
+    r = await run_sql(client, headers, sql)
+    assert r.status_code == 200, r.text
+    return r.json()["rows"]
