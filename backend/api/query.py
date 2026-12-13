@@ -80,11 +80,14 @@ async def run_query(
     schema_name = current_user.schema_name  # from the DB row, never from the request
 
     async def events():
-        config = {"configurable": {"thread_id": str(uuid.uuid4())}}
         initial = {"question": req.question, "datasource_id": req.datasource_id,
                    "schema_name": schema_name, "trace_id": str(uuid.uuid4())}
         try:
-            async for ev in graph.astream_events(initial, config=config, version="v2"):
+            final: dict | None = None
+            async for ev in graph.astream_events(initial, version="v2"):
+                if ev["event"] == "on_chain_end" and not ev.get("parent_ids"):  # the graph run itself
+                    final = ev["data"].get("output")
+                    continue
                 node = ev["name"]
                 if node not in NODES or ev["event"] not in ("on_chain_start", "on_chain_end"):
                     continue
@@ -96,7 +99,8 @@ async def run_query(
                     continue
                 yield sse({"step": node, "status": "completed", "payload": _node_payload(node, out), "ts": _now()})
 
-            final = (await graph.aget_state(config)).values
+            if not isinstance(final, dict):
+                raise RuntimeError("the agent finished without a final state")
             failed = bool(final.get("failure_stage"))
             sql = final.get("validated_sql") or final.get("sql") or ""
             total_ms = sum(final.get("timings_ms", {}).values())

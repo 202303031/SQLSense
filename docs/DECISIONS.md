@@ -251,3 +251,14 @@ so it cannot drift from the server's classifier and policy (D25). The typed-tabl
 enforced by the server; the UI only keeps Confirm disabled until the text matches. After a
 failed confirm the change request is read again, because expiry and failed executions change
 its status on the server.
+
+### D31. The agent has no checkpointer
+The graph was compiled with LangGraph's `MemorySaver` and every request used a new `thread_id`,
+so nothing ever read a checkpoint back (no interrupts, no resume, no multi-turn memory), while
+`MemorySaver` kept every run's checkpoints in process memory for good (defect #11). A Postgres
+checkpointer would fix "lost on restart" for state nobody needs. It would also write a row per
+node step holding result rows, outside the per-user RLS and audit model. So the graph is
+compiled without one. `/api/query` takes the final state from the run's own `on_chain_end`
+event. The audit log and `query_runs` remain the record of a run. Revisit if conversations
+span several requests. Its tables would then come from an Alembic migration, not
+`checkpointer.setup()`.

@@ -21,3 +21,10 @@ def test_execute_ok_goes_to_answer():
 def test_execute_error_routes_like_validate():
     assert route_after_execute({"db_error": "boom", "repair_attempts": 1}) == "repair"
     assert route_after_execute({"db_error": "boom", "repair_attempts": MAX_REPAIR_ATTEMPTS}) == "fail"
+
+
+def test_graph_keeps_no_state_between_runs():
+    """Runs are single requests (D31): no checkpointer, so nothing accumulates in memory."""
+    from backend.agent.graph import graph
+
+    assert graph.checkpointer is None

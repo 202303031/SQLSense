@@ -1,4 +1,3 @@
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 
 from backend.agent.nodes import answer, execute, fail, generate, repair, understand, validate
@@ -20,7 +19,9 @@ def route_after_execute(s: AgentState) -> str:
     return "answer" if s.get("db_error") is None else _on_error(s)
 
 
-def build_graph(checkpointer=None):
+def build_graph():
+    """No checkpointer: every run is one request, nothing resumes it, and the final state is
+    read from the run's own output (D31)."""
     b = StateGraph(AgentState)
     for name, fn in [("understand", understand), ("generate", generate), ("validate", validate),
                      ("execute", execute), ("repair", repair), ("answer", answer), ("fail", fail)]:
@@ -34,7 +35,7 @@ def build_graph(checkpointer=None):
     b.add_edge("repair", "validate")
     b.add_edge("answer", END)
     b.add_edge("fail", END)
-    return b.compile(checkpointer=checkpointer or MemorySaver())
+    return b.compile()
 
 
 graph = build_graph()

@@ -2,6 +2,9 @@
 
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
+### Changed (Phase 6)
+- The agent graph no longer uses a checkpointer. `MemorySaver` kept every run's state in memory and nothing read it back; `/api/query` now reads the final state from the run's output (D31, defect #11).
+
 ### Fixed (Phase 6)
 - Registrations at the same time could fail with HTTP 500 "tuple concurrently updated": each one granted USAGE on the shared `sqlsense_snapshots` schema. Provisioning now takes a transaction-scoped advisory lock before that grant.
 - Uploading a CSV whose table name had belonged to a deleted datasource returned HTTP 500 (`uq_table_versions_user_table_version`): uploads always wrote version 1, but deleting a datasource keeps its version rows. Uploads now continue the table's version chain, deleting a datasource records a dropped `delete` version for each table, and the change report of a version that follows a dropped one describes a new table instead of comparing with the dropped one.
