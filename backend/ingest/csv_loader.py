@@ -67,14 +67,16 @@ async def unique_table_name(engine: AsyncEngine, schema_name: str, wanted: str) 
     return name
 
 
-async def ingest_csv(fileobj: BinaryIO, table_name: str, schema_name: str, engine: AsyncEngine) -> IngestResult:
-    """Stream the CSV into `schema_name.table_name` in chunks, inside one transaction."""
+async def ingest_csv(fileobj: BinaryIO, table_name: str, schema_name: str, engine: AsyncEngine,
+                     read_options: dict | None = None) -> IngestResult:
+    """Stream the CSV into `schema_name.table_name` in chunks, inside one transaction.
+    `read_options` go to pandas.read_csv (e.g. thousands="," for tables read from a PDF)."""
     assert_identifier(schema_name)
     assert_identifier(table_name)
     max_cols = int(cfg("ingest", "max_columns", default=200))
 
     try:
-        reader = pd.read_csv(fileobj, chunksize=CHUNK_ROWS)
+        reader = pd.read_csv(fileobj, chunksize=CHUNK_ROWS, **(read_options or {}))
         first = next(reader)
     except (pd.errors.EmptyDataError, StopIteration):
         raise IngestError("The CSV file is empty")

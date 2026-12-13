@@ -4,7 +4,7 @@ import type {
   AdminHistoryFilters, AdminHistoryPage, AuthResponse, ChangeRequest, ClassifyResult, Datasource, HistoryDiff, HistoryFilters, HistoryPage,
   LoginRequest, PreviewResponse, Problem, QueryRequest, QueryRun, QuerySSEEvent, ReadResult,
   RegisterRequest, ReuploadResponse, SavedQuery, SavedQueryIn, SavedQueryPatch, SchemaResponse,
-  TablePreview, TableVersion, User, VersionReport,
+  TablePreview, TableVersion, UploadResult, User, VersionReport,
 } from './types';
 
 /** An HTTP error from the API, with the status kept so callers can tell 403/409/410/429 apart. */
@@ -102,7 +102,7 @@ export const api = {
       const form = new FormData();
       form.append('file', file);
       form.append('name', name);
-      return request<Datasource>('/datasources/upload', { method: 'POST', body: form });
+      return request<UploadResult>('/datasources/upload', { method: 'POST', body: form });
     },
     /** Stage new data for one table. Nothing changes until the returned change request is confirmed. */
     reupload: (id: string, file: File, table?: string) => {

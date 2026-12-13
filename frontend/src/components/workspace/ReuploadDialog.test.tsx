@@ -7,7 +7,7 @@ import ReuploadDialog from './ReuploadDialog';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-const ds = { id: 'ds', name: 'HR', table_count: 2, row_count: 10 };
+const ds = { id: 'ds', name: 'HR', table_count: 2, row_count: 10, source_kind: 'csv' as const };
 const cr: ChangeRequest = {
   id: 'cr9', status: 'previewed', sql: '', statement_class: 'DANGEROUS', kind: 'replace_table', target_tables: ['employees'],
   preview: { undo_available: true }, rows_affected: null, error: null, version_ids: null, requires_phrase: true,

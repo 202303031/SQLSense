@@ -62,6 +62,19 @@ def embed(text_: str) -> list[float] | None:
         return None
 
 
+def embed_many(texts: list[str], batch_size: int = 32) -> list[list[float]] | None:
+    """Embed several texts in batches, or None if the model is not available."""
+    if not texts:
+        return []
+    try:
+        return [v.tolist() for v in _model().encode(texts, batch_size=batch_size)]
+    except Exception as e:  # noqa: BLE001 - embeddings are optional
+        if not _warned.is_set():
+            _warned.set()
+            log.warning("Embedding unavailable, falling back to non-vector lookup: %s", e)
+        return None
+
+
 def warm() -> None:
     """Load the model ahead of the first request (startup, in a worker thread)."""
     if model_present():

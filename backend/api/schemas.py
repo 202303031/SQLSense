@@ -26,6 +26,12 @@ class Datasource(BaseModel):
     name: str
     table_count: int
     row_count: int
+    source_kind: str = "csv"  # csv | pdf
+
+
+class UploadResult(Datasource):
+    """POST /api/datasources/upload. `report` only for PDFs: what was read and what was skipped."""
+    report: Optional[dict[str, Any]] = None
 
 class ColumnInfo(BaseModel):
     name: str

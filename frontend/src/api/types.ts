@@ -27,6 +27,40 @@ export interface Datasource {
   name: string;
   table_count: number;
   row_count: number;
+  source_kind: 'csv' | 'pdf';
+}
+
+/** One table created from a PDF. `source_table` is `p<page>_<n>`: the n-th table found on that page. */
+export interface PdfUploadTable {
+  name: string;
+  source_table: string;
+  pages: number[];
+  row_count: number;
+  columns: string[];
+}
+
+/** What a PDF upload read and what it skipped. `page` is null for skips that are not about one page. */
+export interface PdfUploadReport {
+  page_count: number;
+  tables: PdfUploadTable[];
+  text_chunks: number;
+  text_pages: number[];
+  ocr_pages: number[];
+  ocr_available: boolean;
+  skipped: { page: number | null; reason: string }[];
+}
+
+/** POST /api/datasources/upload. `report` is null for CSV uploads. */
+export interface UploadResult extends Datasource {
+  report: PdfUploadReport | null;
+}
+
+/** Where a table version's data came from. Null for versions made by SQL and for older rows. */
+export interface TableSource {
+  kind: 'csv' | 'pdf';
+  file: string;
+  table?: string;
+  pages?: number[];
 }
 
 export interface TableColumn {
@@ -269,6 +303,7 @@ export interface TableVersion {
   snapshot_stored: boolean;
   pruned: boolean;
   quality_score: number | null;
+  source: TableSource | null;
   created_at: string;
 }
 

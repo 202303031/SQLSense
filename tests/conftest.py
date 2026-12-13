@@ -106,11 +106,13 @@ def fake_llm(request, monkeypatch):
     fake = FakeLLM()
     import backend.agent.nodes as nodes
     import backend.ingest.describe as describe
+    import backend.ingest.pdf_loader as pdf_loader
 
     monkeypatch.setattr(nodes, "acompletion", fake)
     monkeypatch.setattr(describe, "acompletion", fake)
     monkeypatch.setattr(nodes, "embed", lambda _t: None)
     monkeypatch.setattr(describe, "embed", lambda _t: None)
+    monkeypatch.setattr(pdf_loader, "embed_many", lambda _t: None)
     yield fake
 
 
@@ -154,6 +156,11 @@ async def upload_csv(client, headers, name: str = "employees", body: bytes | Non
                           files={"file": (f"{name}.csv", body, "text/csv")}, data={"name": name})
     assert r.status_code == 200, r.text
     return r.json()["id"]
+
+
+async def upload_pdf(client, headers, data: bytes, name: str = "report", filename: str = "report.pdf"):
+    return await client.post("/api/datasources/upload", headers=headers,
+                             files={"file": (filename, data, "application/pdf")}, data={"name": name})
 
 
 async def ask(client, headers, datasource_id: str, question: str) -> list[dict]:

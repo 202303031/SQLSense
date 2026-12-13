@@ -1,3 +1,4 @@
+import io
 import uuid
 from typing import List
 
@@ -11,14 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..core.config import cfg
 from ..db.database import engine, get_db
 from ..db.isolation import SNAPSHOT_SCHEMA, adopt_table
-from ..db.models import Datasource, TableEmbedding, TableVersion, User
+from ..db.models import Datasource, DocumentChunk, TableEmbedding, TableVersion, User
 from ..audit import log as audit
 from ..safety import executor, replace, sandbox, versions
 from ..ingest.csv_loader import IngestError, assert_identifier, ingest_csv, unique_table_name
+from ..ingest import pdf_extract, pdf_loader
 from ..ingest.describe import describe_table
 from .deps import get_current_user
 from .sql import cr_out, session_ctx
-from .schemas import ColumnInfo, Datasource as DatasourceSchema, PreviewResponse, SchemaResponse, TableInfo
+from .schemas import ColumnInfo, Datasource as DatasourceSchema, PreviewResponse, SchemaResponse, TableInfo, UploadResult
 
 router = APIRouter(prefix="/api/datasources", tags=["datasources"])
 
@@ -45,22 +47,44 @@ async def list_datasources(current_user: User = Depends(get_current_user), db: A
     return result.scalars().all()
 
 
-def _check_csv(file: UploadFile) -> None:
-    max_bytes = int(cfg("ingest", "max_file_size_mb", default=50)) * 1024 * 1024
-    if file.size is not None and file.size > max_bytes:
+def _file_kind(file: UploadFile) -> str:
+    """'csv' or 'pdf' by extension, with the size limit of that kind (413 above it)."""
+    fname = (file.filename or "").lower()
+    kind = "pdf" if fname.endswith(".pdf") else "csv" if fname.endswith(".csv") else None
+    if kind is None:
+        raise HTTPException(status_code=415, detail="Only .csv and .pdf uploads are supported")
+    mb = int(cfg("ingest", "pdf", "max_file_size_mb", default=20) if kind == "pdf"
+             else cfg("ingest", "max_file_size_mb", default=50))
+    if file.size is not None and file.size > mb * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"File larger than {mb} MB")
+    return kind
+
+
+async def _read_pdf(file: UploadFile) -> pdf_extract.Extraction:
+    """Read the upload (at most the size limit) and extract it in a child process."""
+    max_bytes = int(cfg("ingest", "pdf", "max_file_size_mb", default=20)) * 1024 * 1024
+    data = await file.read(max_bytes + 1)
+    if len(data) > max_bytes:
         raise HTTPException(status_code=413, detail=f"File larger than {max_bytes // (1024 * 1024)} MB")
-    if not (file.filename or "").lower().endswith(".csv"):
-        raise HTTPException(status_code=415, detail="Only .csv uploads are supported")
+    try:
+        return await pdf_extract.run_extract(data)
+    except pdf_extract.ExtractError as e:
+        raise HTTPException(status_code=413 if e.code in ("too_many_pages", "resources") else 400, detail=str(e))
 
 
-@router.post("/upload", response_model=DatasourceSchema)
+def _pdf_source(filename: str, t: pdf_extract.PdfTable) -> dict:
+    return {"kind": "pdf", "file": filename, "table": t.key, "pages": t.pages}
+
+
+@router.post("/upload", response_model=UploadResult)
 async def upload_datasource(
     file: UploadFile = File(...),
     name: str = Form(...),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    _check_csv(file)
+    if _file_kind(file) == "pdf":
+        return await _upload_pdf(file, name, current_user, db)
 
     schema_name = current_user.schema_name
     table = await unique_table_name(engine, schema_name, name or file.filename or "upload")
@@ -73,19 +97,81 @@ async def upload_datasource(
                     table_count=1, row_count=result.row_count)
     db.add(ds)
     await db.commit()
-    await describe_table(schema_name, result.table_name, ds.id, db)
-    await adopt_table(db, schema_name, result.table_name)
-    # The name may have belonged to a deleted datasource, whose versions are kept: continue that chain.
-    parent = await versions.latest_version(db, current_user.id, result.table_name)
-    v = await versions.record_version(db, user_id=current_user.id, schema=schema_name, table=result.table_name,
-                                      action="upload", datasource_id=ds.id, parent=parent)
-    await audit.record(db, user_id=current_user.id, action_type="upload", datasource_id=ds.id,
-                       original_nl_request=f"upload {file.filename}", statement_class="DDL",
-                       target_table=result.table_name, rows_affected=result.row_count, status="executed",
-                       after_version_ref=v.id)
+    await _register_table(db, current_user, ds, result, file.filename or "upload.csv",
+                          {"kind": "csv", "file": file.filename})
     await db.commit()
     await db.refresh(ds)
     return ds
+
+
+async def _register_table(db: AsyncSession, user: User, ds: Datasource, result, filename: str, source: dict,
+                          context: str | None = None) -> None:
+    """Describe, hand over, version and log a table that was just loaded for `ds`."""
+    await describe_table(user.schema_name, result.table_name, ds.id, db, context=context)
+    await adopt_table(db, user.schema_name, result.table_name)
+    # The name may have belonged to a deleted datasource, whose versions are kept: continue that chain.
+    parent = await versions.latest_version(db, user.id, result.table_name)
+    v = await versions.record_version(db, user_id=user.id, schema=user.schema_name, table=result.table_name,
+                                      action="upload", datasource_id=ds.id, parent=parent, source=source)
+    where = f" ({source['table']})" if source.get("table") else ""
+    await audit.record(db, user_id=user.id, action_type="upload", datasource_id=ds.id,
+                       original_nl_request=f"upload {filename}{where}", statement_class="DDL",
+                       target_table=result.table_name, rows_affected=result.row_count, status="executed",
+                       after_version_ref=v.id)
+
+
+async def _drop_tables(schema_name: str, tables: list[str]) -> None:
+    async with engine.begin() as conn:
+        for t in tables:
+            await conn.execute(text(f'DROP TABLE IF EXISTS "{assert_identifier(schema_name)}"."{assert_identifier(t)}"'))
+
+
+async def _upload_pdf(file: UploadFile, name: str, user: User, db: AsyncSession) -> dict:
+    """One datasource per PDF: a table per detected table, and the text in chunks (D33, D34)."""
+    filename = file.filename or "upload.pdf"
+    ex = await _read_pdf(file)
+    chunks, dropped = pdf_loader.chunks_of(ex)
+    if not ex.tables and not chunks:
+        reasons = "; ".join(sorted({s["reason"] for s in ex.skipped}))
+        raise HTTPException(status_code=400, detail="No tables or text found in the PDF" + (f" ({reasons})" if reasons else ""))
+
+    schema_name = user.schema_name
+    loaded: list[tuple[pdf_extract.PdfTable, object]] = []
+    try:
+        for t in ex.tables:
+            table = await unique_table_name(engine, schema_name, f"{name or filename}_{t.key}")
+            loaded.append((t, await ingest_csv(io.BytesIO(pdf_loader.table_csv(t)), table, schema_name, engine,
+                                               read_options=pdf_loader.PDF_CSV_OPTIONS)))
+    except IngestError as e:  # all or nothing: drop the tables already loaded
+        await _drop_tables(schema_name, [r.table_name for _, r in loaded])
+        bad = ex.tables[len(loaded)]
+        raise HTTPException(status_code=400, detail=f"Table {bad.key} (page {bad.page}): {e}")
+
+    ds = Datasource(id=str(uuid.uuid4()), user_id=user.id, name=name, source_kind="pdf",
+                    table_count=len(loaded), row_count=sum(r.row_count for _, r in loaded))
+    db.add(ds)
+    await db.commit()
+    tables_out = []
+    for t, r in loaded:
+        pages = f"pages {t.pages[0]}-{t.pages[-1]}" if len(t.pages) > 1 else f"page {t.page}"
+        await _register_table(db, user, ds, r, filename, _pdf_source(filename, t),
+                              context=f"a table on {pages} of the PDF {filename}")
+        tables_out.append({"name": r.table_name, "source_table": t.key, "pages": t.pages,
+                           "row_count": r.row_count, "columns": r.columns})
+
+    vectors = pdf_loader.embed_many([c.text for c in chunks]) if chunks else []
+    for c, vec in zip(chunks, vectors or [None] * len(chunks)):
+        db.add(DocumentChunk(id=str(uuid.uuid4()), user_id=user.id, datasource_id=ds.id, page=c.page,
+                             chunk_index=c.index, text=c.text, ocr=c.ocr, embedding=vec))
+    if chunks:
+        await audit.record(db, user_id=user.id, action_type="upload", datasource_id=ds.id,
+                           original_nl_request=f"upload {filename} (text)", status="executed",
+                           rows_affected=len(chunks), plan_json={"text_chunks": len(chunks), "pages": sorted({c.page for c in chunks}),
+                                    "ocr_pages": sorted({c.page for c in chunks if c.ocr})})
+    await db.commit()
+    await db.refresh(ds)
+    return {**DatasourceSchema.model_validate(ds).model_dump(),
+            "report": pdf_loader.report(ex, tables_out, chunks, skipped_chunks=dropped)}
 
 
 @router.post("/{datasource_id}/reupload")
@@ -99,7 +185,7 @@ async def reupload(
 ):
     """Stage a new version of a table's data and report what would change. Nothing changes
     until the returned change request is confirmed via /api/sql/changes/{id}/confirm."""
-    _check_csv(file)
+    _file_kind(file)
     ds = await _owned_datasource(db, datasource_id, current_user)
     tables = await _tables_of(db, ds.id)
     if table is None:
@@ -141,6 +227,7 @@ async def delete_datasource(
         await db.execute(text(f'DROP TABLE IF EXISTS {SNAPSHOT_SCHEMA}."{v.snapshot_table}"'))
         v.snapshot_table = None
     await db.execute(TableEmbedding.__table__.delete().where(TableEmbedding.datasource_id == ds.id))
+    await db.execute(DocumentChunk.__table__.delete().where(DocumentChunk.datasource_id == ds.id))
     await db.delete(ds)
     await db.commit()
     return {"status": "deleted"}
@@ -197,5 +284,5 @@ async def list_versions(
         "id": v.id, "table": v.table_name, "version": v.version, "parent_id": v.parent_id, "action": v.action,
         "change_request_id": v.change_request_id, "row_count": v.row_count, "columns": v.columns,
         "is_dropped": v.is_dropped, "snapshot_stored": bool(v.snapshot_table), "pruned": v.pruned_at is not None,
-        "quality_score": (v.profile or {}).get("quality_score"), "created_at": v.created_at,
+        "quality_score": (v.profile or {}).get("quality_score"), "source": v.source, "created_at": v.created_at,
     } for v in rows.scalars()]

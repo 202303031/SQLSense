@@ -68,7 +68,10 @@ async def latest_version(session: AsyncSession, user_id: str, table: str) -> Tab
 async def record_version(session: AsyncSession, *, user_id: str, schema: str, table: str, action: str,
                          datasource_id: str | None, parent: TableVersion | None,
                          change_request_id: str | None = None,
-                         restored_from: TableVersion | None = None) -> TableVersion:
+                         restored_from: TableVersion | None = None,
+                         source: dict | None = None) -> TableVersion:
+    """`source`: the file the data came from ({"kind": "csv"|"pdf", "file", "table"?, "pages"?}),
+    for uploads and re-uploads; an undo keeps the restored version's."""
     state = await table_state(session, schema, table)
     profile = await safe_profile(session, _q(schema, table), state.columns) if state.exists else None
     v = TableVersion(
@@ -77,6 +80,7 @@ async def record_version(session: AsyncSession, *, user_id: str, schema: str, ta
         parent_id=parent.id if parent else None, restored_from_id=restored_from.id if restored_from else None,
         action=action, change_request_id=change_request_id, row_count=state.row_count if state.exists else 0,
         columns=state.columns, index_defs=state.index_defs, is_dropped=not state.exists, profile=profile,
+        source=source if source is not None else (restored_from.source if restored_from else None),
     )
     session.add(v)
     await session.flush()

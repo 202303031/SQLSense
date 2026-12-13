@@ -9,7 +9,8 @@ Every request except register/login carries `Authorization: Bearer <token>`. The
 sends `X-Session-Id` (one UUID per browser tab); the audit log groups a session's actions by it.
 Errors are `{detail}` with the HTTP status: 400 rejected or invalid SQL, 403 not allowed for
 this user, 404 not found (also for other users' objects), 409 conflict or expired preview,
-410 undo no longer possible, 422 invalid body, 429 too many concurrent queries for this user.
+410 undo no longer possible, 413 file or PDF over a limit, 415 unsupported file type, 422 invalid
+body, 429 too many concurrent queries for this user.
 A 401 on any request but login means the token expired or is invalid: the frontend signs out
 and clears its cached data.
 
@@ -23,7 +24,7 @@ and clears its cached data.
 | POST | `/api/auth/login` | `{email, password}` | `{access_token, user}` |
 | GET | `/api/auth/me` | — | `{user}`; `user` is `{id, email, role}`, role `admin` or `user` |
 | GET | `/api/datasources` | — | `Datasource[]` |
-| POST | `/api/datasources/upload` | `multipart(file, name)` | `Datasource` |
+| POST | `/api/datasources/upload` | `multipart(file, name)` (`.csv` or `.pdf`) | `UploadResult` |
 | POST | `/api/datasources/{id}/reupload` | `multipart(file, table?)` | `ReuploadResponse` |
 | DELETE | `/api/datasources/{id}` | — | `{status}` (drops its tables; their version history is kept and gets a dropped `delete` version) |
 | GET | `/api/datasources/{id}/schema` | — | `{tables: TableSchema[]}` |
@@ -37,6 +38,17 @@ and clears its cached data.
 
 `reupload`: `table` is required when the datasource has more than one table. Nothing changes until
 the returned change request is confirmed through `/api/sql/changes/{id}/confirm`.
+
+`upload` of a `.csv` (≤ `ingest.max_file_size_mb`) creates one table named after `name`;
+`report` is `null`. A `.pdf` (≤ `ingest.pdf.max_file_size_mb`) creates one datasource with
+`source_kind: "pdf"`, a table per detected table, named `<name>_<source_table>` (e.g.
+`report_p3_1`: the first table found on page 3; a table continued on the next page under the
+same header is one table), and stores the text outside the tables in chunks for document answers.
+`report` (`PdfUploadReport`) lists the tables, which pages gave text and which were OCR'd, and
+what was skipped and why. Errors: 400 for a file that is not a PDF, is damaged, needs a password,
+or has neither tables nor text (scanned pages without OCR say so); 413 for more than
+`ingest.pdf.max_pages` pages or a PDF that takes longer or more memory than allowed; 415 for
+other file types. A failing table fails the whole upload and nothing is kept.
 
 ### Direct SQL with the safety layer
 

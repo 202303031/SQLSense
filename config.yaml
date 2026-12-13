@@ -40,6 +40,9 @@ ingest:
     ocr_dpi: 200
     ocr_lang: eng
     ocr_page_timeout_seconds: 30
+    chunk_chars: 1000           # page text is stored in chunks of about this size, for document answers
+    chunk_overlap: 150
+    max_chunks: 1000            # per PDF; the rest is listed as skipped
 
 safety:
   # Admins always may run DDL; set true to let every user create/drop indexes and tables.
