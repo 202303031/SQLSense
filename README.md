@@ -13,7 +13,12 @@ isolated Postgres schema enforced at the database level.
 ### Data entry
 
 1. **Upload CSVs** — each upload becomes a table in the user's private Postgres schema.
-2. **Practice mode** — pre-seeded schemas (employees/departments, orders/customers, logs,
+2. **Upload PDFs** — one datasource per PDF: each table in it becomes a table
+   (`<name>_p<page>_<n>`), and the text outside the tables is stored in passages that
+   questions can be answered from, with page citations. Scanned pages are read with OCR
+   (Tesseract) when it is installed, as text only. Parsing runs in a separate process with a
+   timeout and resource limits (`backend/ingest/pdf_extract.py`).
+3. **Practice mode** — pre-seeded schemas (employees/departments, orders/customers, logs,
    scores) with curated questions in `backend/practice/problems.json`, plus a "paste your
    own question" box for external practice sheets.
 
@@ -22,7 +27,8 @@ isolated Postgres schema enforced at the database level.
 - On registration, Postgres schema `u_{user_id}` is created with two NOLOGIN roles:
   `u_{user_id}_ro` (SELECT) and `u_{user_id}_rw` (owns the tables). No role has any privilege
   on another user's schema, so isolation holds even if application code has a bug.
-- All CSV uploads create tables inside that schema only.
+- All CSV and PDF uploads create tables inside that schema only. PDF text passages live in the
+  app table `document_chunks`, which only the API runtime can read (user SQL cannot name it).
 - User and LLM SQL never runs on the app's own connection. Reads run on the
   `sqlsense_sandbox_ro` login role and preview dry runs on `sqlsense_sandbox_rw`; inside the
   transaction they switch to the user's role (`backend/safety/sandbox.py`). Leaving that role
@@ -57,7 +63,9 @@ See `docs/DECISIONS.md` D23–D27.
 ```mermaid
 graph TD
     START([question]) --> U[understand]
-    U --> G[generate]
+    U -->|tables| G[generate]
+    U -->|PDF text| D[answer_document]
+    D --> END3([SSE: answer, kind document])
     G --> V[validate]
     V -->|ok| E[execute]
     V -->|invalid| R{repair?}
@@ -76,12 +84,13 @@ graph TD
 
 | Node | Purpose | Calls LLM? | Writes DB? |
 |------|---------|-----------|-----------|
-| understand | Embed question, similarity-search tables in pgvector, return top-k | No | No |
+| understand | Embed question, similarity-search tables and PDF passages in pgvector, return top-k and the route (SQL or document) | No | No |
 | generate | Prompt with retrieved DDL + few-shot examples, return SQL | Yes | No |
 | validate | Parse with sqlglot, reject DDL/DML, check table refs, inject LIMIT, EXPLAIN dry run | No | No |
 | execute | Run SQL under read-only session | No | Read only |
 | repair | Feed error + failed SQL back to model, increment attempts | Yes | No |
 | answer | Package rows + SQL + explanation + telemetry | Yes (explanation) | No |
+| answer_document | Answer from the PDF passages with page citations; without an LLM the passages are the answer | Yes | No |
 | fail | Return error naming the failure stage | No | No |
 
 ### Agent state
@@ -95,6 +104,8 @@ Defined in `backend/agent/state.py`:
 | `schema_name` | `str` | API layer (from the user's DB row, never by the model) |
 | `relevant_tables` | `list[str]` | understand |
 | `ddl_context` | `str` | understand |
+| `route` | `str` (`sql` \| `document`) | understand |
+| `passages` | `list[dict]` | understand (document route) |
 | `sql` | `str \| None` | generate, repair |
 | `validated_sql` | `str \| None` | validate |
 | `validation_error` | `str \| None` | validate |
@@ -107,7 +118,8 @@ Defined in `backend/agent/state.py`:
 | `last_error_stage` | `str \| None` | validate, execute |
 | `repair_attempts` | `int` | repair |
 | `repair_log` | `list[dict]` | repair |
-| `explanation` | `str \| None` | answer, fail |
+| `explanation` | `str \| None` | answer, answer_document, fail |
+| `sources` | `list[dict]` | answer_document |
 | `failure_stage` | `str \| None` | fail |
 | `model_used` | `str \| None` | generate, repair |
 | `timings_ms` | `dict[str, int]` | all nodes |
@@ -122,6 +134,7 @@ Defined in `backend/agent/state.py`:
 | Backend | Python 3.12, FastAPI, SQLAlchemy 2 + psycopg3, Alembic, Pydantic v2 |
 | Agent | LangGraph, litellm (model wrapper), sqlglot (SQL parsing) |
 | Storage | Postgres 16 (Docker), pgvector for schema embeddings |
+| PDFs | pdfplumber (tables, text), pytesseract + Tesseract for scanned pages (optional) |
 | Embeddings | sentence-transformers `all-MiniLM-L6-v2`, saved once to `models/` by `make models` (local, no API key, no download at runtime) |
 | Observability | Audit log in Postgres (`/api/history`), `/health`, LLM fallback logs |
 
@@ -147,7 +160,7 @@ sqlsense/
     agent/                nodes.py, graph.py, prompts.py, state.py
     api/                  routes, deps, schemas
     db/                   models, migrations, isolation.py
-    ingest/               csv_loader.py, describe.py, embedding.py
+    ingest/               csv_loader.py, pdf_extract.py, pdf_loader.py, describe.py, embedding.py
     safety/               classifier, sandbox, executor, versions, replace
     insights/             profiles and change reports
     audit/                audit log
@@ -179,7 +192,21 @@ sqlsense/
 | `embedding.path` | `models/all-MiniLM-L6-v2` | Where the API loads it from (never downloads it) |
 | `embedding.warm_on_start` | `true` | Load the model in the background at startup |
 | `ingest.max_file_size_mb` | `50` | CSV upload size cap |
-| `ingest.max_columns` | `200` | CSV column cap |
+| `ingest.max_columns` | `200` | CSV column cap (also each PDF table) |
+| `ingest.pdf.max_file_size_mb` | `20` | PDF upload size cap |
+| `ingest.pdf.max_pages` | `100` | More pages: HTTP 413 |
+| `ingest.pdf.max_tables` | `50` | Later tables are listed as skipped |
+| `ingest.pdf.max_cells` | `1000000` | All tables together; more fails the upload |
+| `ingest.pdf.max_text_chars` | `2000000` | Text of later pages is skipped |
+| `ingest.pdf.timeout_seconds` | `120` | The parsing process is killed after this (also its CPU limit) |
+| `ingest.pdf.memory_mb` | `2048` | Address-space limit of the parsing process (Linux only) |
+| `ingest.pdf.ocr` | `true` | OCR scanned pages with Tesseract, if installed |
+| `ingest.pdf.ocr_max_pages` | `20` | Later scanned pages are skipped |
+| `ingest.pdf.ocr_dpi` / `ocr_lang` / `ocr_page_timeout_seconds` | `200` / `eng` / `30` | OCR rendering, language, per-page timeout |
+| `ingest.pdf.chunk_chars` / `chunk_overlap` | `1000` / `150` | Size of the text passages |
+| `ingest.pdf.max_chunks` | `1000` | Passages kept per PDF |
+| `agent.top_k_passages` | `5` | Passages given to a document answer |
+| `agent.document_route_margin` | `0.05` | How much nearer (cosine distance) text must be than the nearest table to answer from the document |
 | `safety.extra_allowed_functions` | `[]` | Functions user SQL may call beyond the built-in allowlist |
 | `sandbox.max_result_bytes` | `20971520` | Stop reading a result after ~20 MB |
 | `sandbox.max_cell_chars` | `10000` | Longer text values are cut in responses |
@@ -210,7 +237,7 @@ Full contract defined in `docs/api-contract.md`.
 | POST | `/api/auth/login` | Login, get JWT |
 | GET | `/api/auth/me` | Current user info |
 | GET | `/api/datasources` | List user's datasources |
-| POST | `/api/datasources/upload` | Upload CSV |
+| POST | `/api/datasources/upload` | Upload a CSV or PDF |
 | DELETE | `/api/datasources/{id}` | Delete datasource |
 | GET | `/api/datasources/{id}/schema` | Get table schemas |
 | GET | `/api/datasources/{id}/preview` | Preview table rows |
@@ -263,6 +290,10 @@ The API only loads it from there. Without it, table lookup falls back to non-vec
 the API logs a warning, and `/health` shows `embedding.ok: false` (an optional check: it does not
 make the status `degraded`; `?deep=true` also embeds a test sentence).
 
+PDF tables need nothing extra. OCR for scanned pages needs the Tesseract binary
+(`brew install tesseract`, `apt install tesseract-ocr`); without it, scanned pages are listed
+as skipped and `/health` shows `ocr.ok: false` (optional, like the embedding model).
+
 Frontend checks: `cd frontend && npm run build && npm run lint && npm test` (Vitest).
 To run the web app against an API on another port: `API_URL=http://localhost:8010 npm run dev`.
 
@@ -277,4 +308,8 @@ To run the web app against an API on another port: `API_URL=http://localhost:801
   whether they still work).
 - **Re-upload**: the refresh icon next to a datasource uploads new data for a table and shows
   what would change (columns, probable renames, data findings, which of your queries break
-  and how to fix them) before anything is replaced.
+  and how to fix them) before anything is replaced. For a table from a PDF, upload the new
+  PDF: the table at the same position is used, or name another (`p3_1`).
+- **PDFs**: ask about the tables as usual, or about the text ("what is the refund policy?");
+  text answers cite pages and show the passages they used. Only tables with ruling lines are
+  detected; tables laid out with spaces alone are read as text.

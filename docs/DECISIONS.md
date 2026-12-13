@@ -275,3 +275,57 @@ table lookup as before. `/health` reports it as an optional check: a missing mod
 questions without it. Rejected: failing startup without the model (retrieval degrades
 gracefully), and keeping the HuggingFace cache as the source (a cold machine still downloads
 during a request).
+
+### D33. A PDF becomes SQL tables and text passages; retrieval picks the path
+A PDF upload creates one datasource with a table per detected table and stores the text
+outside the tables in `document_chunks` (about 1,000 characters each, never across pages, with
+an embedding). Tables alone would drop most of what a report says. Text alone would leave the
+numbers out of SQL, and the change reports, versions and undo built for tables. The agent was
+SQL-only, so `understand` now also finds the nearest passages and compares distances: if the
+datasource has no tables, or a passage is nearer the question than every table by more than
+`agent.document_route_margin` (0.05 cosine distance, checked with all-MiniLM-L6-v2 in the
+tests), the new `answer_document` node answers from the passages and cites pages; otherwise
+SQL runs as before. Without embeddings, a datasource with tables stays on SQL and a text-only
+one uses Postgres full-text search. The passages are wrapped as untrusted data in the prompt
+and returned as `sources`, so every claim can be checked; without an LLM they are the answer.
+No SQL runs on the document path, so its audit entry records the pages used instead.
+Rejected: an LLM router (an extra call on every question, and no route at all without a key),
+and a third composer mode (users would have to know where the answer is).
+
+### D34. pdfplumber, ruled tables only, loaded through the CSV path
+pdfplumber 0.11.11 (MIT; pdfminer.six, pypdfium2, Pillow; about 30 MB) was already pinned.
+Rejected: PyMuPDF (AGPL, a problem for a network service) and camelot (OpenCV and Ghostscript
+or PDFium, about 60 MB more, patchy upkeep, no better on ruled tables). Only pdfplumber's
+default finder runs, which uses ruling lines: its whitespace strategy found "tables" in
+ordinary prose, and a wrong table in SQL is worse than a missing one, whose text is still
+searchable. The first row is the header. A table that starts a page, right after a page that
+ended with a table with the same header, is merged into it (its repeated header dropped).
+Without a repeated header, two tables stay apart rather than guessing. Each table is turned
+into CSV and loaded by `ingest_csv` with `thousands=","`, so names, types, limits and all
+later re-upload, version, change report and undo logic are the CSV ones. A table is keyed by
+where it starts, `p<page>_<n>`. That key names the table (`<name>_p3_1`) and is stored in
+`table_versions.source`, and re-uploading a PDF uses the table at the same position by default
+(or `source_table`). A failing table fails the whole upload, so a datasource never has half a
+PDF.
+
+### D35. PDFs are parsed in a separate process with hard limits
+pdfminer is pure Python. A crafted PDF can loop or inflate compressed streams to gigabytes
+(the PDF version of a zip bomb), and code running in the API process cannot be stopped from
+outside. Each upload therefore starts `python -I backend/ingest/pdf_extract.py`, which imports
+nothing from the app (not torch), sends the PDF on stdin and reads JSON back. The parent kills
+it after `ingest.pdf.timeout_seconds`; the child sets RLIMIT_CPU and, on Linux, RLIMIT_AS
+(`memory_mb`; macOS does not enforce it, so there only the timeout and page caps apply). Caps
+on size (20 MB), pages (100), tables, cells and text are checked as it goes. Encrypted PDFs
+that open with an empty password are read, as viewers do. Ones that need a password, damaged
+files and non-PDFs get a 400 with their own message. Parsing still happens within the
+request: a job queue and polling UI would be new infrastructure for uploads that take seconds.
+Revisit if large PDFs become common.
+
+### D36. OCR is optional and gives text, never tables
+Pages with images but no text layer are scans. With Tesseract installed (pytesseract 0.3.13
+calls the binary), they are OCR'd at 200 dpi, up to `ocr_max_pages`, each with its own timeout,
+and the text becomes passages marked `ocr` (the UI shows an OCR mark on such sources).
+Rebuilding tables from OCR word boxes was rejected: misread digits and shifted columns would
+go into SQL as data that looks exact. Like the embedding model (D32), Tesseract is optional.
+Without it, scanned pages are listed as skipped with the reason, an upload with nothing else
+is a 400 that says so, and `/health` reports `ocr` as an optional check.

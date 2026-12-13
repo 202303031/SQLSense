@@ -2,6 +2,23 @@
 
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
+### Added (Phase 7: PDF ingestion)
+- PDF uploads (`POST /api/datasources/upload` with a `.pdf`, up to 20 MB and 100 pages): one datasource per PDF, a table per detected (ruled) table named `<name>_p<page>_<n>`, with a table continued on the next page under the same header merged into one, and the text outside the tables stored as passages for questions. Thousands separators in table cells are read as numbers. The response's `report` lists the tables, the pages that gave text, OCR'd pages and what was skipped and why (D33, D34, defect #4).
+- Document answers: questions nearer a PDF's text than its tables are answered from the passages by a new `answer_document` agent step. The answer cites pages, and the stream's `answer` gains `kind` (`sql` | `document`) and `sources` (`{page, text, ocr}`). Without an LLM the passages are the answer; without embeddings, text-only PDFs use full-text search (D33).
+- OCR of scanned pages with Tesseract when installed (text only, up to 20 pages per PDF). `/health` reports `ocr` as an optional check (D36).
+- Re-upload of a table from a PDF: the table at the same position in the new PDF, or the one named in `source_table` (`p3_1`); 400 with the tables found otherwise (D34).
+- `table_versions.source` (the file, and for PDFs the table key and pages, of each upload and re-upload; an undo keeps the restored version's) in `GET /api/datasources/{id}/versions`; `source_kind` (`csv` | `pdf`) on datasources. Migration `e5f6a7b8c9d0` also adds `document_chunks`.
+- Frontend: the upload dialog takes PDFs and shows a summary of what was read; re-upload takes a PDF and a table position; document answers show their sources with page numbers and an OCR mark; PDF datasources have an icon; datasources without tables have no re-upload button.
+- Settings `ingest.pdf.*`, `agent.top_k_passages`, `agent.document_route_margin`. Dependency `pytesseract==0.3.13`.
+
+### Security (Phase 7)
+- PDFs are parsed in a separate `python -I` process that imports nothing from the app, is killed after `ingest.pdf.timeout_seconds` and gets CPU and (Linux) memory limits, with page, table, cell and text caps. PDFs that need a password, damaged files and non-PDFs are rejected with their own message (D35).
+- PDF text is given to the LLM as untrusted data, like table samples. Passages are stored in an app table only the runtime role can read.
+
+### Changed (Phase 7)
+- Upload errors: 415 for files that are neither `.csv` nor `.pdf`, 413 for PDFs over the page, time or memory limits.
+- Table descriptions of PDF tables mention the pages and file they came from.
+
 ### Changed (Phase 6)
 - `GET /api/admin/history/export.csv` accepts `email`, like the list it exports.
 - `POST /api/auth/register` requires a password of at least 8 characters and an email address with an `@` (422 otherwise).

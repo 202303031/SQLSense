@@ -60,7 +60,7 @@ Where the LLM is called: `agent/nodes.py` (generate, repair, answer) and `ingest
 | 1 | App fails to import on a fresh install: SQLAlchemy 2.1 no longer installs `greenlet` | Reproduced in clean py3.12 venv |
 | 2 | Unpinned deps; passlib broken with bcrypt ≥ 4.1 | Fixed in `12f44d3` |
 | 3 | Upload never ingests; schema endpoint stubbed → end-to-end flow never worked | `api/datasources.py` |
-| 4 | No PDF ingestion exists | — |
+| 4 | No PDF ingestion exists | Fixed in Phase 7: PDF tables and text, OCR, document answers (D33–D36) |
 | 5 | compose mounts non-existent `backend/db/init.sql`; Langfuse `latest` (v3) needs ClickHouse/Redis/S3 and shares the app DB | `docker-compose.yml` |
 | 6 | `credentials_exception` undefined in `api/deps.py` | NameError on token without `sub` |
 | 7 | Frontend/backend contract drift: history path, `/auth/me`, `/datasources/{id}/preview`, practice paths and body | `frontend/src/api/client.ts` vs routers |
