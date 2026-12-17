@@ -72,7 +72,7 @@ export function SampleDiff({ before, after }: { before: Rows; after: Record<stri
                   return (
                     <td key={c} className="px-3 py-1">
                       {changed ? (
-                        <span className="bg-semantic-amber/10 rounded px-1">
+                        <span className="bg-semantic-amber/10 rounded px-1 whitespace-nowrap">
                           <span className="line-through text-primary-muted">{show(old)}</span>
                           {' → '}<span className="text-white">{show(next)}</span>
                         </span>
