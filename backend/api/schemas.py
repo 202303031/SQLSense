@@ -36,6 +36,7 @@ class UploadResult(Datasource):
 class ColumnInfo(BaseModel):
     name: str
     type: str
+    protected: bool = False  # changes to it wait for an approver (D38)
 
 class TableInfo(BaseModel):
     name: str

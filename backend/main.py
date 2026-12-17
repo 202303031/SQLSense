@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from backend.api import auth, datasources, history, insights, practice, query, sql
+from backend.api import admin, approvals, auth, datasources, history, insights, practice, query, sql
 from backend.core import llm
 from backend.core.config import DEV_JWT_SECRET, cfg, get_settings
 from backend.db.database import engine, sandbox_ro_engine, sandbox_rw_engine
@@ -55,7 +55,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-for r in (auth, datasources, history, insights, practice, query, sql):
+for r in (admin, approvals, auth, datasources, history, insights, practice, query, sql):
     app.include_router(r.router)
 
 

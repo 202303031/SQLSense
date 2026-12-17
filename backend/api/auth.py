@@ -50,7 +50,7 @@ async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
         email=req.email,
         hashed_password=hashed_pwd,
         schema_name=schema_name,
-        role="admin" if get_settings().is_admin_email(req.email) else "user",
+        role="admin" if get_settings().is_admin_email(req.email) else "editor",
     )
     
     db.add(new_user)

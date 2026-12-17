@@ -48,6 +48,11 @@ ingest:
     chunk_overlap: 150
     max_chunks: 1000            # per PDF; the rest is listed as skipped
 
+approval:                       # D38; roles: viewer < editor < approver < admin
+  enabled: true
+  required_for: [DANGEROUS, DDL] # statement classes that wait for an approver (admins never wait)
+  ttl_hours: 24                  # a request not decided by then expires
+
 safety:
   # Admins always may run DDL; set true to let every user create/drop indexes and tables.
   users_can_run_ddl: false

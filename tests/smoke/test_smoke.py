@@ -86,6 +86,6 @@ async def test_register_validates_email_and_password(client):
     assert (await client.post("/api/auth/register", json={"email": email, "password": "short"})).status_code == 422
     assert (await client.post("/api/auth/register", json={"email": "not-an-email", "password": "long-enough"})).status_code == 422
     r = await client.post("/api/auth/register", json={"email": email, "password": "long-enough"})
-    assert r.status_code == 200 and r.json()["user"]["role"] == "user"
+    assert r.status_code == 200 and r.json()["user"]["role"] == "editor"
     assert (await client.post("/api/auth/register", json={"email": email, "password": "long-enough"})).status_code == 400
     assert (await client.post("/api/auth/login", json={"email": email, "password": "wrong-one"})).status_code == 401

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..core.config import cfg
 from ..db.database import engine, get_db
 from ..db.isolation import SNAPSHOT_SCHEMA, adopt_table
-from ..db.models import Datasource, DocumentChunk, TableEmbedding, TableVersion, User
+from ..db.models import Datasource, DocumentChunk, ProtectedColumn, TableEmbedding, TableVersion, User
 from ..audit import log as audit
 from ..safety import executor, replace, sandbox, versions
 from ..ingest.csv_loader import IngestError, assert_identifier, ingest_csv, unique_table_name
@@ -45,6 +45,11 @@ async def list_datasources(current_user: User = Depends(get_current_user), db: A
         select(Datasource).where(Datasource.user_id == current_user.id).order_by(Datasource.created_at.desc())
     )
     return result.scalars().all()
+
+
+def _writer(user: User) -> None:
+    if user.role == "viewer":
+        raise HTTPException(status_code=403, detail="Your account can only read data (viewer)")
 
 
 def _file_kind(file: UploadFile) -> str:
@@ -83,6 +88,7 @@ async def upload_datasource(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _writer(current_user)
     if _file_kind(file) == "pdf":
         return await _upload_pdf(file, name, current_user, db)
 
@@ -188,6 +194,7 @@ async def reupload(
     until the returned change request is confirmed via /api/sql/changes/{id}/confirm.
     A PDF gives one of its tables: `source_table` (e.g. p3_1), or by default the one at the
     position the table last came from (D34)."""
+    _writer(current_user)
     kind = _file_kind(file)
     ds = await _owned_datasource(db, datasource_id, current_user)
     tables = await _tables_of(db, ds.id)
@@ -276,9 +283,11 @@ async def get_schema(
                 WHERE table_schema = :s AND table_name = ANY(:t) ORDER BY table_name, ordinal_position"""),
         {"s": current_user.schema_name, "t": tables},
     )
+    protected = set((await db.execute(select(ProtectedColumn.table_name, ProtectedColumn.column_name).where(
+        ProtectedColumn.owner_user_id == current_user.id))).all())
     out: dict[str, list[ColumnInfo]] = {t: [] for t in tables}
     for t, c, ty in rows:
-        out[t].append(ColumnInfo(name=c, type=ty))
+        out[t].append(ColumnInfo(name=c, type=ty, protected=(t, c) in protected))
     return SchemaResponse(tables=[TableInfo(name=t, columns=cols) for t, cols in out.items()])
 
 

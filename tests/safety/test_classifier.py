@@ -69,10 +69,10 @@ def test_executed_sql_is_the_normalized_form():
 
 
 def test_policy():
-    assert decide(classify("SELECT 1"), "user").needs_preview is False
-    assert decide(classify("DELETE FROM t WHERE a=1"), "user").confirmation == "confirm"
-    assert decide(classify("DELETE FROM t"), "user").confirmation == "type_table_name"
-    assert decide(classify("DROP TABLE t"), "user").allowed is False
+    assert decide(classify("SELECT 1"), "editor").needs_preview is False
+    assert decide(classify("DELETE FROM t WHERE a=1"), "editor").confirmation == "confirm"
+    assert decide(classify("DELETE FROM t"), "editor").confirmation == "type_table_name"
+    assert decide(classify("DROP TABLE t"), "editor").allowed is False
     assert decide(classify("DROP TABLE t"), "admin").confirmation == "type_table_name"
-    assert decide(classify("CREATE INDEX i ON t (a)"), "user").allowed is False
+    assert decide(classify("CREATE INDEX i ON t (a)"), "editor").allowed is False
     assert decide(classify("CREATE INDEX i ON t (a)"), "admin").allowed is True

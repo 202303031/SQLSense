@@ -11,7 +11,7 @@ class User(Base):
     email = Column(String, unique=True, index=True, nullable=False)
     hashed_password = Column(String, nullable=False)
     schema_name = Column(String, unique=True, nullable=False) # e.g., "u_12345"
-    role = Column(String, nullable=False, server_default="user")  # "user" | "admin"
+    role = Column(String, nullable=False, server_default="editor")  # viewer | editor | approver | admin (D38)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     datasources = relationship("Datasource", back_populates="user", cascade="all, delete-orphan")
@@ -73,6 +73,19 @@ class DocumentChunk(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class ProtectedColumn(Base):
+    """A column of a user's table that an admin protected: changes to it wait for an approver (D38)."""
+    __tablename__ = "protected_columns"
+    __table_args__ = (UniqueConstraint("owner_user_id", "table_name", "column_name", name="uq_protected_columns"),)
+
+    id = Column(String, primary_key=True)
+    owner_user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    table_name = Column(String, nullable=False)
+    column_name = Column(String, nullable=False)
+    created_by = Column(String, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class TableVersion(Base):
     """One row per state of a user table. The live table always holds the latest version.
 
@@ -120,6 +133,12 @@ class ChangeRequest(Base):
     target_tables = Column(JSON, nullable=False)
     preview = Column(JSON, nullable=True)
     confirm_phrase = Column(String, nullable=True)   # required text for DANGEROUS statements
+    # not_required | required (at preview) | pending (confirmed, waiting) | approved | rejected | stale (D38)
+    approval_status = Column(String, nullable=False, server_default="not_required")
+    approval_reasons = Column(JSON, nullable=True)
+    approved_by = Column(String, ForeignKey("users.id"), nullable=True)  # or rejected by
+    approved_at = Column(DateTime(timezone=True), nullable=True)
+    approval_note = Column(Text, nullable=True)
     status = Column(String, nullable=False)  # previewed | executed | failed | rejected | expired
     rows_affected = Column(Integer, nullable=True)
     error = Column(Text, nullable=True)

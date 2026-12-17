@@ -118,6 +118,18 @@ def fake_llm(request, monkeypatch):
     yield fake
 
 
+@pytest.fixture(autouse=True)
+def approvals_off_unless_marked(request, monkeypatch):
+    """Approvals (D38) are tested where a test is marked `approvals`. The older safety tests
+    cover previews, undo, versions and reports, which work the same with or without them."""
+    if request.node.get_closest_marker("approvals"):
+        return
+    import backend.safety.policy as policy
+
+    real = policy.cfg
+    monkeypatch.setattr(policy, "cfg", lambda *k, default=None: False if k == ("approval", "enabled") else real(*k, default=default))
+
+
 # ---------------------------------------------------------------- database helpers
 
 _admin_engine = None

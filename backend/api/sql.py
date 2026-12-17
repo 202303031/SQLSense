@@ -47,6 +47,8 @@ def cr_out(cr: ChangeRequest) -> dict[str, Any]:
         "target_tables": cr.target_tables, "preview": cr.preview, "rows_affected": cr.rows_affected,
         "error": cr.error, "version_ids": cr.version_ids, "requires_phrase": bool(cr.confirm_phrase),
         "expires_at": cr.expires_at, "executed_at": cr.executed_at, "created_at": cr.created_at,
+        "approval_status": cr.approval_status, "approval_reasons": cr.approval_reasons or [],
+        "approved_by": cr.approved_by, "approved_at": cr.approved_at, "approval_note": cr.approval_note,
     })
 
 
@@ -85,7 +87,8 @@ async def preview(req: SqlRequest, user: User = Depends(get_current_user), db: A
         "confirmation": p.confirmation, "affected_rows": p.affected_rows, "table_rows": p.table_rows,
         "sample_before": p.sample_before, "sample_after": p.sample_after, "columns": p.columns,
         "undo_available": p.undo_available, "warnings": p.warnings,
-        "expires_at": p.expires_at,
+        "expires_at": p.expires_at, "approval_required": bool(p.approval_reasons),
+        "approval_reasons": p.approval_reasons,
     })
 
 

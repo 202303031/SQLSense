@@ -58,7 +58,8 @@ async def preview_replace(user: User, datasource_id: str, table: str, fileobj: B
                           source: dict | None = None) -> tuple[ChangeRequest, dict[str, Any]]:
     """`fileobj` is CSV (for a PDF: one of its tables as CSV, see backend/ingest/pdf_loader.py).
     `source` is stored with the change request and becomes the new version's source."""
-    from backend.safety.executor import PREVIEW_TTL, Conflict, NotFound, sql_hash
+    from backend.safety.executor import PREVIEW_TTL, Conflict, Forbidden, NotFound, protected_columns, sql_hash
+    from backend.safety.policy import approval_reasons
 
     ctx = ctx or {}
     await cleanup_expired(user)
@@ -76,7 +77,10 @@ async def preview_replace(user: User, datasource_id: str, table: str, fileobj: B
             ChangeRequest.user_id == user.id, ChangeRequest.kind == KIND, ChangeRequest.status == "previewed",
             ChangeRequest.expires_at >= datetime.now(timezone.utc)))).scalars().all()
         old = await changes.side_of(s, user, current)
+        protected = await protected_columns(s, user.id, table)
         await s.rollback()
+    if user.role == "viewer":
+        raise Forbidden("Your account can only read data (viewer)")
 
     stage = f"stage_{uuid.uuid4().hex}"
     result = await ingest_csv(fileobj, stage, SNAPSHOT_SCHEMA, engine, read_options=read_options)  # raises IngestError
@@ -102,11 +106,15 @@ async def preview_replace(user: User, datasource_id: str, table: str, fileobj: B
             warnings.append("Columns changed: indexes that no longer apply will be dropped")
         if pending:
             warnings.append(f"{len(pending)} other re-upload(s) of your tables are waiting for confirmation")
+        statement_class = "DANGEROUS" if breaking or not undo_ok else "WRITE"
+        # A re-upload replaces every value, so a table with protected columns always waits (D38).
+        reasons = approval_reasons(statement_class, user.role, [{"name": c["name"]} for c in live.columns or []], protected)
         clean_name = re.sub(r"[^\w.\- ]", "_", filename)[:120]
         sql = f"-- replace table {table} with uploaded file {clean_name} ({result.row_count} rows)"
         cr = ChangeRequest(
             id=str(uuid.uuid4()), user_id=user.id, datasource_id=datasource_id, sql=sql, sql_hash=sql_hash(sql),
-            statement_class="DANGEROUS" if breaking or not undo_ok else "WRITE", kind=KIND, target_tables=[table],
+            statement_class=statement_class, kind=KIND, target_tables=[table],
+            approval_status="required" if reasons else "not_required", approval_reasons=reasons or None,
             preview={"affected_rows": result.row_count, "table_rows": {table: live.row_count}, "sample_before": None,
                      "undo_available": undo_ok, "warnings": warnings, "staged_table": stage,
                      "base_version_id": old.version_id,

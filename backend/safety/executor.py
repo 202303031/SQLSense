@@ -28,11 +28,11 @@ from backend.audit import log as audit
 from backend.core.config import cfg
 from backend.db.database import AsyncSessionLocal
 from backend.db.isolation import reset_scope, rw_role, set_user_scope
-from backend.db.models import ChangeRequest, TableVersion, User
+from backend.db.models import ChangeRequest, ProtectedColumn, TableVersion, User
 from backend.safety import impact, replace, sandbox, versions
 from backend.safety.classifier import Classification, StatementClass, classify, referenced_tables
 from backend.safety.errors import Conflict, Forbidden, Gone, NotFound, SafetyError, TooBusy  # noqa: F401 (re-exported)
-from backend.safety.policy import DML_KINDS, decide
+from backend.safety.policy import DML_KINDS, approval_reasons, can_approve, decide
 from backend.safety.sandbox import user_sql  # noqa: F401 (re-exported)
 
 log = logging.getLogger("sqlsense.security")
@@ -79,6 +79,7 @@ class PreviewResult:
     expires_at: datetime | None = None
     columns: list[dict[str, Any]] = field(default_factory=list)  # impact.ColumnImpact.to_json()
     sample_after: dict[str, list[Any]] | None = None             # UPDATE: new value per sampled row, by column
+    approval_reasons: list[str] = field(default_factory=list)    # non-empty: an approver must approve (D38)
 
 
 # ----------------------------------------------------------------------------- reads
@@ -169,6 +170,7 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
 
         states = {t: await versions.table_state(s, schema, t) for t in targets if t in owned}
         table_rows = {t: st.row_count for t, st in states.items()}
+        protected = await protected_columns(s, user.id, targets[0]) if targets else set()
         await s.rollback()
     first = states.get(targets[0]) if targets else None
     impacts = impact.columns_of(c, [col["name"] for col in (first.columns or [])] if first else [])
@@ -217,6 +219,7 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
         except Exception as e:  # noqa: BLE001 - the column names are still shown without the counts
             log.info("column impact not measured: %s", _err(e))
     columns = [i.to_json() for i in impacts]
+    reasons = approval_reasons(c.statement_class.value, user.role, columns, protected)
     if c.kind in ("update", "delete") and targets and affected and affected == table_rows.get(targets[0]):
         warnings.append(f"This changes every row in {targets[0]} ({affected})")
         c.statement_class = StatementClass.DANGEROUS
@@ -239,6 +242,7 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
                  "inverse_sql": _inverse_sql(c, index_def) if c.kind in INVERSE_SQL_KINDS else None},
         confirm_phrase=targets[0] if pol.confirmation == "type_table_name" and targets else None,
         status="previewed", expires_at=datetime.now(timezone.utc) + PREVIEW_TTL,
+        approval_status="required" if reasons else "not_required", approval_reasons=reasons or None,
     )
     async with AsyncSessionLocal() as s:
         s.add(cr)
@@ -249,7 +253,13 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
                            rows_affected=affected, status="previewed", affected_columns=audit_columns(columns))
         await s.commit()
     return PreviewResult(cr.id, c, pol.confirmation, affected, table_rows, sample, undo_available, warnings, cr.expires_at,
-                         columns, sample_after)
+                         columns, sample_after, reasons)
+
+
+async def protected_columns(s: AsyncSession, owner_id: str, table: str) -> set[str]:
+    rows = await s.execute(select(ProtectedColumn.column_name).where(
+        ProtectedColumn.owner_user_id == owner_id, ProtectedColumn.table_name == table))
+    return set(rows.scalars())
 
 
 async def preview(user: User, sql: str, datasource_id: str | None, ctx: dict | None = None) -> PreviewResult:
@@ -298,8 +308,10 @@ async def _load_cr(s: AsyncSession, user: User, cr_id: str) -> ChangeRequest:
 async def reject(user: User, cr_id: str, ctx: dict | None = None) -> ChangeRequest:
     async with AsyncSessionLocal() as s:
         cr = await _load_cr(s, user, cr_id)
-        if cr.status != "previewed":
+        if cr.status not in ("previewed", "pending_approval"):
             raise Conflict(f"Change request is {cr.status}")
+        if cr.status == "pending_approval":
+            cr.approval_status = "withdrawn"
         cr.status = "rejected"
         await replace.discard(s, cr)
         await audit.record(s, **_cr_audit(cr, ctx), action_type="reject", status="rejected")
@@ -326,9 +338,26 @@ async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | N
             c = classify(cr.sql)  # re-check: policy may have changed or role been revoked since preview
             if sql_hash(c.sql) != cr.sql_hash or not decide(c, user.role).allowed:
                 raise Forbidden("Statement no longer allowed")
+        elif user.role == "viewer":
+            raise Forbidden("Your account can only read data (viewer)")
+        if cr.approval_status == "required":  # confirmed by the requester; now an approver decides (D38)
+            cr.status, cr.approval_status = "pending_approval", "pending"
+            cr.expires_at = datetime.now(timezone.utc) + approval_ttl()
+            await audit.record(s, **_cr_audit(cr, ctx), action_type="request_approval", status="pending",
+                               plan_json={"reasons": cr.approval_reasons})
+            await s.commit()
+            return cr
         await audit.record(s, **_cr_audit(cr, ctx), action_type="execute", status="confirmed")
         await s.commit()  # release the row lock before the long transaction
+    return await _apply(user, cr_id, ctx)
 
+
+def approval_ttl() -> timedelta:
+    return timedelta(hours=float(cfg("approval", "ttl_hours", default=24)))
+
+
+async def _apply(user: User, cr_id: str, ctx: dict | None) -> ChangeRequest:
+    """Run a confirmed (and, if needed, approved) change as `user`, its requester."""
     schema = user.schema_name
     start = time.monotonic()
     async with AsyncSessionLocal() as s:
@@ -371,7 +400,8 @@ async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | N
             before = next((p.id for p in parents.values() if p is not None), None)
             await audit.record(s, **_cr_audit(cr, ctx), action_type="execute", final_sql_executed=cr.sql,
                                rows_affected=rows, status="executed", duration_ms=ms,
-                               before_snapshot_ref=before, after_version_ref=new_ids[0] if new_ids else None)
+                               before_snapshot_ref=before, after_version_ref=new_ids[0] if new_ids else None,
+                               plan_json={"approved_by": cr.approved_by} if cr.approved_by else None)
             await s.commit()  # the change, its snapshot, its version and its audit row: all or nothing
             return cr
         except SafetyError:
@@ -399,6 +429,102 @@ async def _assert_identity(s: AsyncSession, user: User, cr: ChangeRequest, expec
         log.error("security: confirmed change %s of user %s ended as %s, expected %s; rolled back",
                   cr.id, user.id, got, expected)
         raise IdentityChanged("security check failed: the statement changed the session's role")
+
+
+# ----------------------------------------------------------------------------- approvals (D38)
+
+async def _load_for_decision(s: AsyncSession, approver: User, cr_id: str) -> tuple[ChangeRequest, User]:
+    if not can_approve(approver.role):
+        raise Forbidden("Only approvers and admins can decide on changes")
+    cr = (await s.execute(select(ChangeRequest).where(ChangeRequest.id == cr_id).with_for_update())).scalars().first()
+    if not cr:
+        raise NotFound("Change request not found")
+    if cr.user_id == approver.id:
+        raise Forbidden("You cannot approve or reject your own change")
+    if cr.status != "pending_approval":
+        raise Conflict(f"Change request is {cr.status}")
+    if cr.expires_at < datetime.now(timezone.utc):
+        cr.status, cr.approval_status = "expired", "expired"
+        await replace.discard(s, cr)
+        await s.commit()
+        raise Gone("This request expired before it was decided")
+    requester = await s.get(User, cr.user_id)
+    return cr, requester
+
+
+async def _current_effect(requester: User, cr: ChangeRequest) -> tuple[int, dict[str, int]]:
+    """Rows the statement would affect now, and the target tables' row counts, for the
+    staleness check. A dry run like the preview's, rolled back."""
+    async with AsyncSessionLocal() as s:
+        counts = {t: (await versions.table_state(s, requester.schema_name, t)).row_count for t in cr.target_tables}
+        await s.rollback()
+    if cr.kind not in DML_KINDS:
+        return sum(counts.values()) if cr.kind in ("drop_table", "truncate") else 0, counts
+    async with sandbox.dryrun_session(requester.schema_name) as ds:
+        result = await ds.execute(user_sql(cr.sql))
+        return max(int(result.rowcount or 0), 0), counts
+
+
+async def approve(approver: User, cr_id: str, note: str | None = None, ctx: dict | None = None) -> ChangeRequest:
+    """An approver (not the requester) approves a pending change; it runs as the requester.
+    If the data changed since the preview (other rows would be affected), it is not run: the
+    request becomes stale and the requester must preview it again."""
+    async with AsyncSessionLocal() as s:
+        cr, requester = await _load_for_decision(s, approver, cr_id)
+        await s.commit()
+    if cr.kind != replace.KIND:
+        c = classify(cr.sql)
+        if sql_hash(c.sql) != cr.sql_hash or not decide(c, requester.role).allowed:
+            raise Forbidden("The requester may no longer run this statement")
+        try:
+            rows, counts = await _current_effect(requester, cr)
+        except SafetyError:
+            raise
+        except Exception as e:
+            raise SafetyError(f"Dry run failed: {_err(e)}") from e
+        before = cr.preview or {}
+        if rows != before.get("affected_rows") or counts != before.get("table_rows"):
+            async with AsyncSessionLocal() as s:
+                cr = (await s.execute(select(ChangeRequest).where(ChangeRequest.id == cr_id).with_for_update())).scalars().one()
+                cr.status, cr.approval_status = "stale", "stale"
+                cr.approved_by, cr.approved_at = approver.id, datetime.now(timezone.utc)
+                cr.approval_note = f"The data changed: {rows} rows would now be affected, not {before.get('affected_rows')}"
+                await _decision_audit(s, cr, approver, requester, "stale", ctx)
+                await s.commit()
+            raise Conflict(f"The data changed since the preview ({rows} rows would now be affected instead of "
+                           f"{before.get('affected_rows')}); the requester must preview it again")
+    async with AsyncSessionLocal() as s:
+        cr, requester = await _load_for_decision(s, approver, cr_id)  # still pending (locked again)
+        cr.approval_status, cr.approved_by, cr.approved_at = "approved", approver.id, datetime.now(timezone.utc)
+        cr.approval_note = (note or "").strip() or None
+        await _decision_audit(s, cr, approver, requester, "approved", ctx)
+        await s.commit()
+    return await _apply(requester, cr_id, ctx)
+
+
+async def reject_approval(approver: User, cr_id: str, note: str, ctx: dict | None = None) -> ChangeRequest:
+    if not (note or "").strip():
+        raise SafetyError("Say why the change is rejected")
+    async with AsyncSessionLocal() as s:
+        cr, requester = await _load_for_decision(s, approver, cr_id)
+        cr.status, cr.approval_status = "rejected", "rejected"
+        cr.approved_by, cr.approved_at, cr.approval_note = approver.id, datetime.now(timezone.utc), note.strip()
+        await replace.discard(s, cr)
+        await _decision_audit(s, cr, approver, requester, "rejected", ctx)
+        await s.commit()
+        return cr
+
+
+async def _decision_audit(s: AsyncSession, cr: ChangeRequest, approver: User, requester: User, outcome: str,
+                          ctx: dict | None) -> None:
+    """One entry in each user's log: the approver's decision, and what happened to the request."""
+    plan = {"requester": requester.email, "approver": approver.email, "note": cr.approval_note,
+            "reasons": cr.approval_reasons}
+    base = _cr_audit(cr, ctx)
+    action = {"approved": "approve", "rejected": "reject_approval", "stale": "approve"}[outcome]
+    await audit.record(s, **(base | {"user_id": approver.id, "datasource_id": None}), action_type=action,
+                       status=outcome, plan_json=plan)
+    await audit.record(s, **(base | {"session_id": None}), action_type=action, status=outcome, plan_json=plan)
 
 
 # ----------------------------------------------------------------------------- undo
