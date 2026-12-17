@@ -4,6 +4,9 @@ import QueryCell from '../notebook/QueryCell';
 import SqlCell from '../notebook/SqlCell';
 import { cancelCell, runQuestion, runSql } from '../../lib/runners';
 import { PanelRightOpen } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../../api/client';
+import EditSession from './EditSession';
 
 const EMPTY: never[] = [];
 
@@ -16,6 +19,8 @@ export default function Notebook() {
   const openDrawer = useWorkspaceStore((s) => s.openDrawer);
 
   const [runningCell, setRunningCell] = useState<string | null>(null);
+  const { data: datasources } = useQuery({ queryKey: ['datasources'], queryFn: () => api.datasources.list() });
+  const datasource = datasources?.find((d) => d.id === activeDatasourceId);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -60,6 +65,7 @@ export default function Notebook() {
 
       <div className="flex-1 overflow-y-auto px-4 py-6 md:px-12 lg:px-24 scroll-smooth">
         <div className="max-w-4xl mx-auto space-y-12">
+          {datasource && <EditSession datasource={datasource} />}
           {cells.map((cell) => (cell.kind === 'sql'
             ? <SqlCell key={cell.id} cell={cell} datasourceId={activeDatasourceId} />
             : <QueryCell key={cell.id} cell={cell} datasourceId={activeDatasourceId} />))}

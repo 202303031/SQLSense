@@ -398,3 +398,37 @@ The file comes in two forms:
 
 It contains changes only unless asked for everything. A user gets theirs through the same RLS
 session as `/api/history`; admins get anyone's.
+
+### D40. Edit sessions work on copies in a per-user work schema and commit through the re-upload path
+"Change things, then decide to commit or roll back" needs the originals untouched until the
+decision. Holding one database transaction open across requests was rejected: it would hold
+locks for minutes, die with the connection, and could not run the agent's reads.
+
+Instead, starting a session copies the datasource's tables into `<schema>_work`:
+- The schema is owned by the runtime. The copies belong to the user's `_rw` role, readable by
+  `_ro`. `_rw` gets CREATE on the schema only while the copies are handed over, so session SQL
+  cannot create tables there.
+- Requests on that datasource run in a work scope, a context variable that
+  `set_user_scope` turns into `search_path = <schema>_work, <schema>`. The same table names
+  then resolve to the copies.
+- Every existing path works unchanged in the scope: the allowlist, dry runs, column impact
+  (D37), the agent and reads. A context variable rather than a new parameter on each call
+  means no path can forget it. The executor sets the scope from the change request, not from
+  the request, for a statement confirmed in a session.
+
+Statements in a session are previewed and confirmed but neither versioned nor sent for
+approval: only the scratch copy changes.
+
+The decision moves to the commit, which stages each changed copy and goes through
+`preview_replace`, the re-upload path. That gives:
+- the change report (rows, columns, renames, broken saved queries),
+- the approval rules (the session's DANGEROUS or DDL statements and protected columns count),
+- the base-version conflict check, snapshot, version, and undo of the whole commit.
+
+A commit is refused if the original changed outside the session (for example SQL without a
+datasource, or an approved earlier request). A rejected or expired commit reopens the session
+instead of losing the work.
+
+Sessions are capped at the snapshot row limit (they are full copies) and roll back after
+`work_session.idle_hours` without use. Re-upload is blocked while a session is open, and
+deleting the datasource drops the copies.

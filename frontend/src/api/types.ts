@@ -483,3 +483,28 @@ export interface AdminUserTable {
   table: string;
   columns: { name: string; type: string; protected_id: string | null }[];
 }
+
+/** An edit session: the datasource's tables are copied and changed there until commit or rollback. */
+export interface WorkSession {
+  id: string;
+  datasource_id: string;
+  status: 'active' | 'committing' | 'committed' | 'rolled_back' | 'expired';
+  tables: string[];
+  statements: number;
+  /** The session ran DANGEROUS or DDL statements: its commit needs an approver. */
+  risky: boolean;
+  /** {table: {column: action}}; `*` when a table changed but no column did (e.g. an index). */
+  columns_touched: Record<string, Record<string, string>>;
+  commit_change_request_ids: string[];
+  started_at: string;
+  last_activity_at: string;
+  ended_at: string | null;
+  /** An active session rolls back by itself after this (idle). */
+  expires_at: string | null;
+}
+
+/** POST /api/work-sessions/{id}/commit: one change per changed table (like a re-upload). */
+export interface CommitResponse {
+  session: WorkSession;
+  changes: ReuploadResponse[];
+}

@@ -2,6 +2,15 @@
 
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
+### Added (Phase 11: edit sessions)
+- **Edit sessions:** "Start edit session" copies a datasource's tables. Until the session ends, every question, SQL read, preview and confirmed change on that datasource works on the copies; the originals are untouched. A bar above the notebook shows the number of changes and the columns touched (D40).
+- **Commit** compares each changed copy with its original (the change report of a re-upload) and replaces it after confirmation, as one versioned, undoable change per table. It needs an approver when the session ran DANGEROUS or DDL statements or touched protected columns. A rejected or expired commit reopens the session.
+- **Roll back** throws the copies away. Idle sessions roll back by themselves after `work_session.idle_hours` (12). Signing out with an open session asks whether to keep it or roll it back, and the browser warns before leaving the page.
+- `/api/work-sessions`; migration `b3c4d5e6f7a8`; `work_session` section in `config.yaml`.
+
+### Fixed (Phase 11)
+- A write whose dry run reached every row was reclassified as DANGEROUS after its approval had already been decided, so it did not wait for an approver.
+
 ### Added (Phase 10: change log files)
 - Every user can download their **change log** from the History tab, as text (`.log`) or CSV, and admins can download any user's from Users and access. Each entry has the UTC time, action, status, table, affected columns, rows, approver and note, and the SQL. Entries are oldest first, changes only by default (`kind=all` adds reads and questions) (D39).
 - `GET /api/history/export.{log,csv}`, `GET /api/admin/users/{id}/log.{log,csv}`.

@@ -150,6 +150,40 @@ Audit actions:
 - `execute` records `plan_json.approved_by`.
 - Admins: `set_role`, `protect_column`, `unprotect_column`.
 
+### Edit sessions (D40)
+
+An edit session works on a copy of a datasource's tables. The originals change only when it is
+committed.
+- **Start:** `POST /api/work-sessions {datasource_id}` copies every table of the datasource.
+  It is 409 if a session is already open or the tables have more than
+  `safety.snapshot_max_rows` rows together, 403 for viewers, 404 for someone else's datasource.
+- **While it is `active`:** every request that names that `datasource_id` uses the copies:
+  - `/api/sql/run`, `/api/sql/preview`, `/api/query` (the agent) and
+    `/api/datasources/{id}/preview` and `/schema`.
+  - Previews carry `preview.work_session_id`, `approval_required: false`,
+    `undo_available: false`, and a warning that only the copy changes. Confirming runs the
+    statement on the copy (no version).
+  - SQL without a `datasource_id` still runs on the originals.
+  - Re-uploads of the datasource get 409.
+- **Commit:** `POST /api/work-sessions/{id}/commit` returns
+  `{session, changes: ReuploadResponse[]}`, one `replace_table` change request per table the
+  session changed (`preview.commit_of_work_session`). Confirm each like a re-upload:
+  - It needs an approver if the session ran DANGEROUS or DDL statements (`risky`), touched a
+    protected column, or the change is breaking.
+  - The new version's `source` is `{kind: "edit_session", session}`.
+  - The session is `committing` until all of them run (then `committed`, copies dropped). If
+    one is rejected, expires or goes stale, it becomes `active` again; tables already committed
+    keep their new version.
+  - Commit is 409 if a table changed outside the session since it started.
+- **Rollback:** `POST /api/work-sessions/{id}/rollback` drops the copies (status
+  `rolled_back`).
+- **Idle expiry:** an active session unused for `work_session.idle_hours` rolls back by
+  itself (`expired`).
+- **Current session:** `GET /api/work-sessions/current?datasource_id=` returns the open
+  `WorkSession` or `null`.
+- **Audit actions:** `session_start`, `session_commit`, `session_rollback`. Statements in a
+  session record `plan_json.work_session`.
+
 ### Change log files (D39)
 
 A change log has one entry per audited action, oldest first, with UTC times.

@@ -1,10 +1,10 @@
 import { useAuthStore } from '../store/useAuthStore';
 import { parseSSE, textChunks } from './sse';
 import type {
-  AdminHistoryFilters, AdminHistoryPage, AdminUser, AdminUserTable, ApprovalItem, AuthResponse, ChangeRequest, ClassifyResult, Datasource, HistoryDiff, HistoryFilters, HistoryPage,
+  AdminHistoryFilters, AdminHistoryPage, AdminUser, AdminUserTable, ApprovalItem, AuthResponse, CommitResponse, ChangeRequest, ClassifyResult, Datasource, HistoryDiff, HistoryFilters, HistoryPage,
   LoginRequest, PreviewResponse, Problem, QueryRequest, QueryRun, QuerySSEEvent, ReadResult,
   RegisterRequest, ReuploadResponse, SavedQuery, SavedQueryIn, SavedQueryPatch, SchemaResponse,
-  Role, TablePreview, TableVersion, UploadResult, User, VersionReport,
+  Role, TablePreview, TableVersion, UploadResult, User, VersionReport, WorkSession,
 } from './types';
 
 /** An HTTP error from the API, with the status kept so callers can tell 403/409/410/429 apart. */
@@ -168,6 +168,14 @@ export const api = {
     unprotect: (id: string) => request<void>(`/admin/protected-columns/${id}`, { method: 'DELETE' }),
     /** Any user's change log, as `history.exportLog` gives it to them. */
     userLog: (userId: string, fmt: LogFormat) => blobOf(`/api/admin/users/${userId}/log.${fmt}`),
+  },
+
+  /** Edit sessions (working copies): start, look up, commit, roll back. */
+  workSessions: {
+    start: (datasourceId: string) => post<WorkSession>('/work-sessions', { datasource_id: datasourceId }),
+    current: (datasourceId: string) => get<WorkSession | null>(`/work-sessions/current${qs({ datasource_id: datasourceId })}`),
+    commit: (id: string) => post<CommitResponse>(`/work-sessions/${id}/commit`),
+    rollback: (id: string) => post<WorkSession>(`/work-sessions/${id}/rollback`),
   },
 
   /** Changes waiting for an approver (approvers and admins), or the caller's own (`mine`). */

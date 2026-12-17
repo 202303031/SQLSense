@@ -6,6 +6,8 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { useState } from 'react';
 import UploadDialog from './UploadDialog';
 import ReuploadDialog from './ReuploadDialog';
+import Modal from '../Modal';
+import { useOpenSession } from '../../lib/workSession';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
 
@@ -17,6 +19,8 @@ export default function LeftRail({ datasources }: Props) {
   const activeDatasourceId = useWorkspaceStore(state => state.activeDatasourceId);
   const setActiveDatasource = useWorkspaceStore(state => state.setActiveDatasource);
   const logout = useAuthStore(state => state.logout);
+  const openSession = useOpenSession(activeDatasourceId);
+  const [askSignOut, setAskSignOut] = useState(false);
   const user = useAuthStore(state => state.user);
   const [showUpload, setShowUpload] = useState(false);
   const [reupload, setReupload] = useState<Datasource | null>(null);
@@ -118,12 +122,28 @@ export default function LeftRail({ datasources }: Props) {
           <span className="text-sm truncate text-primary-muted" title={user?.email}>
             {user?.email}{user?.role && <span className="block text-xs font-mono">{user.role}</span>}
           </span>
-          <button onClick={logout} aria-label="Sign out" title="Sign out" className="text-primary-muted hover:text-white transition-colors">
+          <button onClick={() => (openSession ? setAskSignOut(true) : logout())} aria-label="Sign out" title="Sign out" className="text-primary-muted hover:text-white transition-colors">
             <LogOut className="w-4 h-4" />
           </button>
         </div>
       </div>
       
+      {askSignOut && openSession && (
+        <Modal title="You have an open edit session" onClose={() => setAskSignOut(false)}>
+          <div className="space-y-4 text-sm">
+            <p className="text-primary">
+              Its {openSession.statements} change{openSession.statements === 1 ? '' : 's'} are only in the working copy.
+              Keep it to commit later (it rolls back by itself after a long idle time), or roll it back now.
+            </p>
+            <div className="flex justify-end gap-3">
+              <button onClick={() => setAskSignOut(false)} className="px-3 py-1.5 text-primary-muted hover:text-white">Cancel</button>
+              <button onClick={async () => { await api.workSessions.rollback(openSession.id).catch(() => undefined); logout(); }}
+                      className="px-3 py-1.5 rounded-lg border border-semantic-error/50 text-semantic-error">Roll back and sign out</button>
+              <button onClick={() => logout()} className="px-3 py-1.5 rounded-lg bg-accent-cyan text-slate-ground font-medium">Keep it and sign out</button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {showUpload && <UploadDialog onClose={() => setShowUpload(false)} />}
       {reupload && <ReuploadDialog datasource={reupload} onClose={() => setReupload(null)} />}
     </div>
