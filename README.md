@@ -5,7 +5,8 @@ data (CSV or PDF uploads) and an agent writes, validates, runs, and (if needed) 
 SQL, then returns the rows plus the SQL it used. Every statement, from the agent or typed by
 hand, runs in a database-enforced sandbox. Every write is previewed, confirmed, undoable and
 recorded in an append-only audit log that each user can download as a change log file, and
-risky changes require a second person's approval.
+risky changes require a second person's approval. Edit sessions let a user change a working
+copy of a datasource and then commit it or roll it back.
 
 ## Highlights
 
@@ -45,6 +46,11 @@ Every number below comes from `config.yaml`, the migrations, the test suite or
   self-approval, and a staleness check that refuses to run a change if the data moved after the
   preview. Approvers work from an Approvals page; admins manage roles and protected columns
   from a Users and access page.
+- **Edit sessions on working copies:** "Start edit session" copies a datasource's tables to a
+  per-user `<schema>_work` schema; questions, reads and changes go to the copies until the user
+  commits (a change report, then one versioned, undoable replace per table, with approval if the
+  session was risky or touched protected columns) or rolls back. Idle sessions roll back after
+  **12 h**.
 - **Sandboxed PDF ingestion:** parsing runs in an isolated `python -I` child process with
   **120 s** CPU and **2 GB** memory limits and caps of **20 MB / 100 pages / 50 tables / 1M cells**.
   Ruled tables become SQL tables, the text becomes ~**1,000-char** passages with page citations,
@@ -55,8 +61,9 @@ Every number below comes from `config.yaml`, the migrations, the test suite or
 - **Execution-based evaluation:** `make eval` scores a model by whether its SQL returns the same
   rows as hand-written gold SQL, and reports accuracy, first-try vs repaired, p50/p95 latency
   and tokens. See [Eval results](#eval-results).
-- **Tested:** **165** backend test functions (pytest, 22 files, against real Postgres with a fake
-  LLM) and **63** frontend tests (Vitest + Testing Library), plus **9** Alembic migrations.
+- **Tested:** **254** backend tests (181 test functions in 24 files; pytest against real
+  PostgreSQL 16 and 18 with a fake LLM) and **66** frontend tests (Vitest + Testing Library),
+  plus **10** Alembic migrations.
 
 ## Architecture overview
 
@@ -110,6 +117,9 @@ Other guarantees:
 - On registration, Postgres schema `u_{user_id}` is created with two NOLOGIN roles:
   `u_{user_id}_ro` (SELECT) and `u_{user_id}_rw` (owns the tables). No role has any privilege
   on another user's schema.
+- An edit session (D40) copies a datasource's tables into `u_{user_id}_work`, owned by the
+  runtime. The copies belong to the user's `_rw` role and are readable by `_ro`; `_rw` gets
+  CREATE there only while the copies are handed over, so session SQL cannot create tables.
 - All CSV and PDF uploads create tables inside that schema only. PDF text passages live in the
   app table `document_chunks`, which only the API runtime can read (user SQL cannot name it).
 - `set_config()` and temporary tables are revoked from PUBLIC.
@@ -257,6 +267,38 @@ showing the preview, reasons and requester, with Approve or Reject (a note is re
 see their waiting changes and can withdraw them. `/admin/users` (admins) sets each user's level,
 protects or unprotects columns of their tables, and downloads their change log.
 
+## Edit sessions (D40)
+
+Code: `backend/safety/worksession.py`, `backend/api/work_sessions.py`, migration `b3c4d5e6f7a8`;
+UI: `frontend/src/components/workspace/EditSession.tsx`.
+
+An edit session lets you make several changes to a datasource and then decide whether to keep
+them. The originals are untouched until you commit.
+
+- **Start:** "Start edit session" (above the notebook) copies every table of the datasource
+  into the work schema `<schema>_work`, under the same names. Datasources whose tables have more
+  than `safety.snapshot_max_rows` rows together cannot start one. A bar shows the number of
+  changes, the columns touched, and when the session will roll back if left unused.
+- **Changes go to the copy:** while the session is open, every question, SQL read, preview and
+  confirmed change on that datasource uses the copies (the request runs with
+  `search_path = <schema>_work, <schema>`). Writes are still previewed and confirmed, but they
+  are neither versioned nor sent for approval, since only the copy changes. SQL run without a
+  datasource still reaches the originals.
+- **Commit:** "Commit…" compares each changed copy with its original and shows the change report
+  of a re-upload (rows, columns, probable renames, queries that break). Confirming replaces the
+  original as one new version per table, which can be undone. A commit needs an approver if the
+  session ran DANGEROUS or DDL statements, touched a protected column, or the change is
+  breaking. It is refused if the original changed outside the session; a rejected or expired
+  commit reopens the session instead of losing the work.
+- **Roll back:** drops the copies; nothing else changes.
+- **Idle sessions:** a session unused for `work_session.idle_hours` (**12**) is rolled back the
+  next time its datasource is used.
+- **Re-upload is blocked** while a session is open (HTTP 409), and deleting the datasource drops
+  the copies. Signing out with an open session asks whether to keep it or roll it back.
+- **Audit:** `session_start`, `session_commit` and `session_rollback` are logged (in the change
+  log file with `kind=all`). Each statement in a session records the session in its plan, and its
+  preview and execution appear in the change log like any other change.
+
 ## Agent graph
 
 ```mermaid
@@ -391,13 +433,14 @@ defensible reading, but not the gold result.
 
 | Suite | Count | Command |
 |---|---|---|
-| Backend (pytest, real Postgres, fake LLM) | 165 test functions in 22 files | `make test` |
+| Backend (pytest, real Postgres, fake LLM) | 254 tests (181 test functions in 24 files) | `make test` |
 | Backend, live providers | marked `live` | `make test-live` |
-| Frontend (Vitest + Testing Library) | 63 tests | `cd frontend && npm test` |
+| Frontend (Vitest + Testing Library) | 66 tests | `cd frontend && npm test` |
 
 Backend suites cover the classifier, the sandbox (role escapes, catalog access, limits), safe
 execution and undo, column impact, approvals (roles, self-approval, staleness, expiry), the audit
-log (append-only, RLS) and change log files, isolation between users,
+log (append-only, RLS) and change log files, edit sessions (copies, commit, rollback, idle
+expiry), isolation between users,
 migrations, CSV/PDF ingestion and re-upload, the agent routes, the eval harness, and an
 end-to-end smoke test (upload → ask → correct answer).
 
@@ -411,7 +454,7 @@ sqlsense/
     api/                  routes, deps, schemas
     db/                   models, migrations, isolation.py
     ingest/               csv_loader.py, pdf_extract.py, pdf_loader.py, describe.py, embedding.py
-    safety/               classifier, policy, sandbox, executor, impact, versions, replace
+    safety/               classifier, policy, sandbox, executor, impact, versions, replace, worksession
     insights/             profiles and change reports
     audit/                audit log (log.py), before/after diffs (diff.py), change log files (export.py)
     core/                 config, LLM fallback chain
@@ -423,7 +466,7 @@ sqlsense/
   docs/                   api-contract.md, DECISIONS.md, architecture.md, graph.json, graph.mmd
   .antigravity/workflows/ edit-file.md, new-feature.md
   docker-compose.yml      Postgres (pgvector)
-  config.yaml             Runtime config (LLM chain, agent, embedding, ingest, approval, safety, sandbox, insights)
+  config.yaml             Runtime config (LLM chain, agent, embedding, ingest, approval, work_session, safety, sandbox, insights)
   .env.example            Required/optional env vars
 ```
 
@@ -461,6 +504,7 @@ sqlsense/
 | `approval.enabled` | `true` | Turn the approval workflow on or off (D38) |
 | `approval.required_for` | `[DANGEROUS, DDL]` | Statement classes that wait for an approver (admins never wait) |
 | `approval.ttl_hours` | `24` | A pending request not decided by then expires |
+| `work_session.idle_hours` | `12` | An edit session unused this long is rolled back (D40) |
 | `safety.users_can_run_ddl` | `false` | Let non-admins run DDL |
 | `safety.write_timeout_seconds` | `60` | Timeout for confirmed writes |
 | `safety.work_mem` | `64MB` | Per-operation memory cap for user queries |
@@ -521,6 +565,10 @@ Full contract defined in `docs/api-contract.md`.
 | GET | `/api/approvals` | Pending requests (`scope=pending`, approvers) or your own (`scope=mine`); `/count` for the badge |
 | GET | `/api/approvals/{id}` | One approval request with its preview |
 | POST | `/api/approvals/{id}/approve` \| `reject` | Decide on someone else's request (reject needs a note) |
+| POST | `/api/work-sessions` | Start an edit session: copy a datasource's tables (`{datasource_id}`) |
+| GET | `/api/work-sessions/current` | The datasource's open edit session (`?datasource_id=`), or `null` |
+| POST | `/api/work-sessions/{id}/commit` | Change requests (with change reports) that replace the originals with the copies |
+| POST | `/api/work-sessions/{id}/rollback` | Drop the copies |
 | GET/PATCH | `/api/admin/users` (`/{id}`) | List users, set a user's access level (admins) |
 | GET | `/api/admin/users/{id}/tables` | A user's tables and columns with protection status (admins) |
 | GET | `/api/admin/users/{id}/log.log` \| `log.csv` | A user's change log file (admins) |
@@ -570,5 +618,9 @@ To run the web app against an API on another port: `API_URL=http://localhost:801
 - **Change log:** download your own log of changes as text or CSV from the History panel.
 - **Approvals:** a change that needs approval shows "waiting for approval" after Confirm. An
   approver decides on the Approvals page, and you can withdraw it until then.
+- **Edit sessions:** "Start edit session" to work on a copy of the datasource. Change as much
+  as you like, then Commit (review the change report and confirm each table; risky sessions
+  need an approver, and the commit can be undone) or Roll back. Re-upload is unavailable
+  until the session ends, and an unused session rolls back after 12 hours.
 - **Admin:** a history page with every user's audit entries, filters and CSV export, and a Users
   and access page for levels, protected columns and each user's change log.

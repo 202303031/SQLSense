@@ -8,6 +8,9 @@
 - **Roll back** throws the copies away. Idle sessions roll back by themselves after `work_session.idle_hours` (12). Signing out with an open session asks whether to keep it or roll it back, and the browser warns before leaving the page.
 - `/api/work-sessions`; migration `b3c4d5e6f7a8`; `work_session` section in `config.yaml`.
 
+### Documentation (Phase 11)
+- README: edit sessions (how they work, endpoints, `work_session.idle_hours`), current test counts. The backend suite (254 tests) passes on PostgreSQL 16 and 18.
+
 ### Fixed (Phase 11)
 - A write whose dry run reached every row was reclassified as DANGEROUS after its approval had already been decided, so it did not wait for an approver.
 
