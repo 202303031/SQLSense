@@ -1,9 +1,13 @@
 // Mirrors docs/api-contract.md. Change the contract first, then these types.
 
+/** Access levels, lowest first: viewers only read; editors' risky changes wait for an approver. */
+export type Role = 'viewer' | 'editor' | 'approver' | 'admin';
+export const ROLES: Role[] = ['viewer', 'editor', 'approver', 'admin'];
+
 export interface User {
   id: string;
   email: string;
-  role: 'admin' | 'user';
+  role: Role;
 }
 
 export interface AuthResponse {
@@ -66,6 +70,8 @@ export interface TableSource {
 export interface TableColumn {
   name: string;
   type: string;
+  /** An admin protected it: changes to it wait for an approver. */
+  protected?: boolean;
 }
 
 export interface TableSchema {
@@ -223,9 +229,13 @@ export interface PreviewResponse {
   undo_available: boolean;
   warnings: string[];
   expires_at: string | null;
+  /** The change waits for an approver after it is confirmed, for these reasons. */
+  approval_required: boolean;
+  approval_reasons: string[];
 }
 
-export type ChangeStatus = 'previewed' | 'executed' | 'failed' | 'rejected' | 'expired' | 'undone';
+export type ChangeStatus = 'previewed' | 'pending_approval' | 'executed' | 'failed' | 'rejected' | 'expired' | 'stale' | 'undone';
+export type ApprovalStatus = 'not_required' | 'required' | 'pending' | 'approved' | 'rejected' | 'stale' | 'expired' | 'withdrawn';
 
 /** A change request as /api/sql/changes/{id}[/confirm|/reject|/undo] return it. */
 export interface ChangeRequest {
@@ -251,6 +261,12 @@ export interface ChangeRequest {
   expires_at: string | null;
   executed_at: string | null;
   created_at: string | null;
+  approval_status: ApprovalStatus;
+  approval_reasons: string[];
+  approved_by: string | null;
+  approved_at: string | null;
+  /** The approver's note (required when rejecting); for a stale request, what changed. */
+  approval_note: string | null;
 }
 
 // ------------------------------------------------------------------ history (/api/history)
@@ -444,4 +460,26 @@ export interface AttemptResponse {
   passed: boolean;
   expected_shape: Record<string, string>;
   diff?: string;
+}
+
+/** GET /api/approvals: a change request with who asked, who decided and on which datasource. */
+export interface ApprovalItem extends ChangeRequest {
+  requester_email: string | null;
+  approver_email: string | null;
+  datasource_name: string | null;
+}
+
+/** GET /api/admin/users */
+export interface AdminUser {
+  id: string;
+  email: string;
+  role: Role;
+  created_at: string;
+  datasource_count: number;
+}
+
+/** GET /api/admin/users/{id}/tables: `protected_id` is set for protected columns. */
+export interface AdminUserTable {
+  table: string;
+  columns: { name: string; type: string; protected_id: string | null }[];
 }

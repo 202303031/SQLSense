@@ -8,7 +8,7 @@ afterEach(cleanup);
 const base: PreviewResponse = {
   change_request_id: 'cr1', statement_class: 'WRITE', kind: 'update', sql: '', target_tables: ['employees'],
   confirmation: 'confirm', affected_rows: 2, table_rows: { employees: 3 }, undo_available: true, warnings: [],
-  expires_at: null, sample_before: null, sample_after: null, columns: [],
+  expires_at: null, sample_before: null, sample_after: null, columns: [], approval_required: false, approval_reasons: [],
 };
 
 describe('ChangePreviewCard', () => {

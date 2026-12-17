@@ -49,7 +49,7 @@ describe('requests', () => {
 
 describe('an expired session', () => {
   it('signs out on 401 and clears the workspace', async () => {
-    useAuthStore.getState().login({ id: 'u', email: 'a@b.c', role: 'user' }, 'old-token');
+    useAuthStore.getState().login({ id: 'u', email: 'a@b.c', role: 'editor' }, 'old-token');
     useWorkspaceStore.getState().setActiveDatasource('ds1');
     stubFetch(401, { detail: 'Could not validate credentials' });
     const err = await api.datasources.list().catch((e) => e);

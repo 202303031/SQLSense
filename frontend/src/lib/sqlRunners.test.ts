@@ -13,12 +13,12 @@ const read: ReadResult = { columns: ['a'], rows: [[1]], row_count: 1, truncated:
 const preview: PreviewResponse = {
   change_request_id: 'cr1', statement_class: 'WRITE', kind: 'update', sql: 'UPDATE t SET a = 1', target_tables: ['t'],
   confirmation: 'confirm', affected_rows: 3, table_rows: { t: 10 }, sample_before: null, sample_after: null, columns: [], undo_available: true,
-  warnings: [], expires_at: null,
+  warnings: [], expires_at: null, approval_required: false, approval_reasons: [],
 };
 const change = (status: string): ChangeRequest => ({
   id: 'cr1', status, sql: preview.sql, statement_class: 'WRITE', kind: 'update', target_tables: ['t'],
   preview: { undo_available: true }, rows_affected: 3, error: null, version_ids: [], requires_phrase: false,
-  expires_at: null, executed_at: null, created_at: null,
+  expires_at: null, executed_at: null, created_at: null, approval_status: 'not_required' as const, approval_reasons: [], approved_by: null, approved_at: null, approval_note: null,
 });
 
 beforeEach(() => useWorkspaceStore.setState({ notebooks: {} }));

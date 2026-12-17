@@ -2,6 +2,16 @@
 
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
+### Added (Phase 9: access levels and approvals)
+- Roles **viewer < editor < approver < admin**. Viewers only read; existing users and new accounts are editors (D38).
+- **Approvals.** DANGEROUS and DDL changes, and changes to columns an admin **protected**, wait after the requester confirms. An approver or admin who is not the requester approves (the change then runs as the requester, only if a fresh dry run still affects the same rows) or rejects with a note. Requests expire after `approval.ttl_hours` (24) and can be withdrawn. Admins' own changes never wait. Re-uploads of tables with protected columns wait too.
+- Approvals page (approvers and admins) with a badge of waiting requests, showing each request's affected columns and sample; SQL cells and re-uploads show "Waiting for an approver" and follow the decision.
+- Users and access page (admins): set roles, protect or unprotect columns of any user's tables. Protected columns have a lock in the Schema tab.
+- `/api/approvals`, `/api/admin/users`, `/api/admin/protected-columns`; migration `a2b3c4d5e6f7`; `approval` section in `config.yaml`.
+
+### Changed (Phase 9)
+- `users.role` values: `user` became `editor`.
+
 ### Added (Phase 8: column impact)
 - Write previews list the **affected columns**: which columns an UPDATE sets (with its expression), an INSERT fills, an ALTER adds, drops, renames or retypes; every column for DELETE, TRUNCATE and DROP TABLE. For an UPDATE without FROM, each column also gets the number of rows whose value really changes and how many values would become NULL, and the sample rows show each changed value **before → after** (D37).
 - `PreviewResponse.columns` and `sample_after`; the same in a change request's `preview`.

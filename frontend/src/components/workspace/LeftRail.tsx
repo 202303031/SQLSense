@@ -1,6 +1,6 @@
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import type { Datasource } from '../../api/types';
-import { Database, FileText, Plus, GraduationCap, LogOut, RefreshCw, ScrollText } from 'lucide-react';
+import { Database, FileText, Plus, GraduationCap, LogOut, RefreshCw, ScrollText, ShieldCheck, Users } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useState } from 'react';
@@ -103,13 +103,21 @@ export default function LeftRail({ datasources }: Props) {
       </div>
 
       <div className="p-4 border-t border-slate-hairline space-y-3">
+        {(user?.role === 'approver' || user?.role === 'admin') && <ApprovalsLink />}
+        {user?.role === 'admin' && (
+          <Link to="/admin/users" className="flex items-center gap-2 text-sm text-primary-muted hover:text-white transition-colors">
+            <Users className="w-4 h-4" />Users and access
+          </Link>
+        )}
         {user?.role === 'admin' && (
           <Link to="/admin/history" className="flex items-center gap-2 text-sm text-primary-muted hover:text-white transition-colors">
             <ScrollText className="w-4 h-4" />All history (admin)
           </Link>
         )}
         <div className="flex items-center justify-between">
-          <span className="text-sm truncate text-primary-muted">{user?.email}</span>
+          <span className="text-sm truncate text-primary-muted" title={user?.email}>
+            {user?.email}{user?.role && <span className="block text-xs font-mono">{user.role}</span>}
+          </span>
           <button onClick={logout} aria-label="Sign out" title="Sign out" className="text-primary-muted hover:text-white transition-colors">
             <LogOut className="w-4 h-4" />
           </button>
@@ -119,5 +127,17 @@ export default function LeftRail({ datasources }: Props) {
       {showUpload && <UploadDialog onClose={() => setShowUpload(false)} />}
       {reupload && <ReuploadDialog datasource={reupload} onClose={() => setReupload(null)} />}
     </div>
+  );
+}
+
+/** Approvals, with how many changes wait for a decision (checked every 30 s). */
+function ApprovalsLink() {
+  const { data } = useQuery({ queryKey: ['approvals', 'count'], queryFn: () => api.approvals.count(), refetchInterval: 30_000 });
+  const n = data?.pending ?? 0;
+  return (
+    <Link to="/approvals" className="flex items-center gap-2 text-sm text-primary-muted hover:text-white transition-colors">
+      <ShieldCheck className="w-4 h-4" />Approvals
+      {n > 0 && <span aria-label={`${n} waiting`} className="ml-auto text-xs font-mono bg-semantic-amber text-slate-ground rounded-full px-2">{n}</span>}
+    </Link>
   );
 }

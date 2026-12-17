@@ -2,6 +2,8 @@ import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { api } from './api/client';
 import AdminHistory from './screens/AdminHistory';
+import AdminUsers from './screens/AdminUsers';
+import Approvals from './screens/Approvals';
 import Login from './screens/Login';
 import Workspace from './screens/Workspace';
 import { useAuthStore } from './store/useAuthStore';
@@ -20,6 +22,12 @@ function AuthGate({ children }: { children: React.ReactElement }) {
   return isAuthenticated ? children : <Login />;
 }
 
+/** Approvers and admins only: everyone else goes back to the workspace (the server also refuses, 403). */
+function ApproverOnly({ children }: { children: React.ReactElement }) {
+  const ok = useAuthStore((s) => s.user?.role === 'approver' || s.user?.role === 'admin');
+  return ok ? children : <Navigate to="/" replace />;
+}
+
 /** Admin pages: everyone else goes back to the workspace (the server also refuses them, 403). */
 function AdminOnly({ children }: { children: React.ReactElement }) {
   const isAdmin = useAuthStore((s) => s.user?.role === 'admin');
@@ -33,6 +41,8 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Workspace />} />
           <Route path="/admin/history" element={<AdminOnly><AdminHistory /></AdminOnly>} />
+          <Route path="/admin/users" element={<AdminOnly><AdminUsers /></AdminOnly>} />
+          <Route path="/approvals" element={<ApproverOnly><Approvals /></ApproverOnly>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </AuthGate>

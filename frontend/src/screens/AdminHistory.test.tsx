@@ -64,7 +64,7 @@ describe('AdminHistory', () => {
 });
 
 describe('the /admin/history route', () => {
-  const visit = (role: 'admin' | 'user') => {
+  const visit = (role: 'admin' | 'editor') => {
     useAuthStore.setState({ user: { id: 'u', email: 'a@b.c', role }, token: 't', isAuthenticated: true });
     vi.spyOn(api.auth, 'me').mockResolvedValue({ user: { id: 'u', email: 'a@b.c', role } });
     vi.spyOn(api.datasources, 'list').mockResolvedValue([]);
@@ -83,7 +83,7 @@ describe('the /admin/history route', () => {
   });
 
   it('sends everyone else back to the workspace, without the link', async () => {
-    const history = visit('user');
+    const history = visit('editor');
     await waitFor(() => expect(window.location.pathname).toBe('/'));
     expect(screen.queryByRole('heading', { name: 'All history' })).toBeNull();
     expect(screen.queryByRole('link', { name: /All history/ })).toBeNull();

@@ -1,10 +1,10 @@
 import { useAuthStore } from '../store/useAuthStore';
 import { parseSSE, textChunks } from './sse';
 import type {
-  AdminHistoryFilters, AdminHistoryPage, AuthResponse, ChangeRequest, ClassifyResult, Datasource, HistoryDiff, HistoryFilters, HistoryPage,
+  AdminHistoryFilters, AdminHistoryPage, AdminUser, AdminUserTable, ApprovalItem, AuthResponse, ChangeRequest, ClassifyResult, Datasource, HistoryDiff, HistoryFilters, HistoryPage,
   LoginRequest, PreviewResponse, Problem, QueryRequest, QueryRun, QuerySSEEvent, ReadResult,
   RegisterRequest, ReuploadResponse, SavedQuery, SavedQueryIn, SavedQueryPatch, SchemaResponse,
-  TablePreview, TableVersion, UploadResult, User, VersionReport,
+  Role, TablePreview, TableVersion, UploadResult, User, VersionReport,
 } from './types';
 
 /** An HTTP error from the API, with the status kept so callers can tell 403/409/410/429 apart. */
@@ -148,6 +148,21 @@ export const api = {
       if (!res.ok) throw await toApiError(res);
       return res.blob();
     },
+    users: () => get<AdminUser[]>('/admin/users'),
+    setRole: (userId: string, role: Role) =>
+      request<AdminUser>(`/admin/users/${userId}`, { method: 'PATCH', json: { role } }),
+    tables: (userId: string) => get<AdminUserTable[]>(`/admin/users/${userId}/tables`),
+    protect: (ownerUserId: string, table: string, column: string) =>
+      post<{ id: string }>('/admin/protected-columns', { owner_user_id: ownerUserId, table, column }),
+    unprotect: (id: string) => request<void>(`/admin/protected-columns/${id}`, { method: 'DELETE' }),
+  },
+
+  /** Changes waiting for an approver (approvers and admins), or the caller's own (`mine`). */
+  approvals: {
+    list: (scope: 'pending' | 'mine' = 'pending') => get<ApprovalItem[]>(`/approvals${qs({ scope })}`),
+    count: () => get<{ pending: number }>('/approvals/count'),
+    approve: (id: string, note?: string) => post<ApprovalItem>(`/approvals/${id}/approve`, { note: note || null }),
+    reject: (id: string, note: string) => post<ApprovalItem>(`/approvals/${id}/reject`, { note }),
   },
 
   versions: {

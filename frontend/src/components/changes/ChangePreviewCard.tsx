@@ -2,7 +2,7 @@ import type { PreviewResponse } from '../../api/types';
 import ResultTable from '../notebook/ResultTable';
 import ClassBadge from './ClassBadge';
 import { ColumnImpactList, SampleDiff } from './ColumnImpact';
-import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { AlertTriangle, RotateCcw, ShieldCheck } from 'lucide-react';
 
 /** What a previewed change would do, from its dry run. */
 export default function ChangePreviewCard({ preview }: { preview: PreviewResponse }) {
@@ -29,6 +29,15 @@ export default function ChangePreviewCard({ preview }: { preview: PreviewRespons
             </li>
           ))}
         </ul>
+      )}
+      {preview.approval_required && (
+        <div role="note" className="flex items-start gap-2 text-sm text-semantic-amber bg-semantic-amber/5 border border-semantic-amber/20 rounded-lg px-3 py-2">
+          <ShieldCheck className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>
+            Needs an approver: {preview.approval_reasons.join('; ')}. After you confirm, it waits until an approver
+            or admin approves it.
+          </span>
+        </div>
       )}
       <p className={`flex items-center gap-2 text-xs ${preview.undo_available ? 'text-primary-muted' : 'text-semantic-error'}`}>
         <RotateCcw className="w-3.5 h-3.5" />

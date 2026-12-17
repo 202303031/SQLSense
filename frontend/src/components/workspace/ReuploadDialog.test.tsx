@@ -11,7 +11,7 @@ const ds = { id: 'ds', name: 'HR', table_count: 2, row_count: 10, source_kind: '
 const cr: ChangeRequest = {
   id: 'cr9', status: 'previewed', sql: '', statement_class: 'DANGEROUS', kind: 'replace_table', target_tables: ['employees'],
   preview: { undo_available: true }, rows_affected: null, error: null, version_ids: null, requires_phrase: true,
-  expires_at: new Date(Date.now() + 600_000).toISOString(), executed_at: null, created_at: null,
+  expires_at: new Date(Date.now() + 600_000).toISOString(), executed_at: null, created_at: null, approval_status: 'not_required' as const, approval_reasons: [], approved_by: null, approved_at: null, approval_note: null,
 };
 const staged: ReuploadResponse = {
   change_request: cr, confirmation: 'type_table_name',

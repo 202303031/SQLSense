@@ -351,3 +351,34 @@ UPDATE with FROM lists its columns without counts, since its expressions depend 
 The audit log keeps the columns and counts (new nullable `affected_columns`; still
 append-only), but not the expressions or sample values, so the log never becomes a copy of
 the data.
+
+### D38. Four access levels; risky changes need a second person, who never sees the data directly
+Roles are viewer < editor < approver < admin, stored on the user and set by admins
+(`ADMIN_EMAILS` still makes admins at registration). Existing `user` accounts became
+`editor`, so nobody lost a permission.
+
+A change waits for an approver when:
+- its class is in `approval.required_for` (DANGEROUS and DDL by default), or
+- it touches a column an admin protected.
+
+Admins' own changes never wait, and nobody approves their own request. Ordinary WRITEs only
+need the requester's confirmation, as before; otherwise every edit would queue.
+
+The approver decides from the stored preview: affected columns and counts (D37), up to 10
+sample rows, and the warnings. Users' data stays in private schemas, so an approver gets no
+access to the requester's tables. Showing that small sample to the approver is the deliberate
+exception: a decision without seeing the rows is a rubber stamp.
+
+Approving runs the change as the requester, through the same executor path (snapshot, version,
+undo), and only if a fresh dry run affects the same rows and the tables have the same sizes as
+in the preview. Otherwise the request becomes `stale`, because the approver approved something
+other than what would now happen.
+
+Requests expire after `approval.ttl_hours` (24). Each step is in both users' append-only audit
+logs.
+
+Rejected:
+- Approval for every write: too slow for the everyday case.
+- Sharing schemas with approvers: it would break the per-user isolation (D23–D25).
+
+Approvals are switched off in the older safety tests and on in the tests marked `approvals`.

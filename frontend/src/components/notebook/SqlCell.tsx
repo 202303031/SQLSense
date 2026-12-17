@@ -56,7 +56,8 @@ export default function SqlCell({ cell, datasourceId }: Props) {
               onReject={() => changeAction(datasourceId, cell.id, 'reject')}
             />
           ) : cell.change && (
-            <ChangeOutcome change={cell.change} onUndo={() => changeAction(datasourceId, cell.id, 'undo')} />
+            <ChangeOutcome change={cell.change} onUndo={() => changeAction(datasourceId, cell.id, 'undo')}
+                           onWithdraw={() => changeAction(datasourceId, cell.id, 'reject')} />
           )}
         </div>
       )}

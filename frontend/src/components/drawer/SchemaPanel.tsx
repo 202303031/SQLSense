@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
-import { Table as TableIcon } from 'lucide-react';
+import { Lock, Table as TableIcon } from 'lucide-react';
 
 export default function SchemaPanel({ datasourceId }: { datasourceId: string }) {
   const { data: schema, isLoading } = useQuery({
@@ -22,7 +22,14 @@ export default function SchemaPanel({ datasourceId }: { datasourceId: string }) 
             {table.columns.map((col, idx) => (
               <div key={col.name}
                    className={`flex justify-between px-3 py-1.5 text-xs font-mono ${idx !== table.columns.length - 1 ? 'border-b border-slate-hairline/50' : ''}`}>
-                <span className="text-primary">{col.name}</span>
+                <span className="text-primary flex items-center gap-1.5">
+                  {col.name}
+                  {col.protected && (
+                    <Lock className="w-3 h-3 text-semantic-amber" aria-label={`${col.name} is protected`}>
+                      <title>Protected: changes to it wait for an approver</title>
+                    </Lock>
+                  )}
+                </span>
                 <span className="text-primary-muted">{col.type}</span>
               </div>
             ))}

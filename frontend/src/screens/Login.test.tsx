@@ -4,7 +4,7 @@ import { ApiError, api } from '../api/client';
 import { useAuthStore } from '../store/useAuthStore';
 import Login from './Login';
 
-const user = { id: 'u1', email: 'ann@example.com', role: 'user' as const };
+const user = { id: 'u1', email: 'ann@example.com', role: 'editor' as const };
 
 beforeEach(() => useAuthStore.setState({ user: null, token: null, isAuthenticated: false }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });

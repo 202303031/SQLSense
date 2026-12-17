@@ -108,6 +108,46 @@ keep the columns and counts, but not expressions or samples.
 `SavedQuery.last_status` is `ok`, `changed`, `broken` or `unknown`, set when a change report on one
 of its tables re-checks it.
 
+### Access levels and approvals (D38)
+
+`User.role` is `viewer`, `editor` (new accounts), `approver` or `admin` (from `ADMIN_EMAILS`).
+- Viewers only run reads: writes, uploads and re-uploads get 403.
+- A write's preview has `approval_required` and `approval_reasons`. It needs an approver when:
+  - its class is in `approval.required_for` (DANGEROUS and DDL by default), or
+  - it touches a column an admin protected (`TableColumn.protected`; a re-upload replaces every
+    column, so any protected column counts).
+- Admins' own changes never wait.
+- When the requester confirms such a change, it is not run: its change request becomes
+  `status: "pending_approval"`, `approval_status: "pending"`, and expires after
+  `approval.ttl_hours`.
+- An approver or admin other than the requester approves it. It then runs as the requester,
+  after a fresh dry run shows the same rows and table sizes as the preview. Otherwise it becomes
+  `stale` (409) and the requester must preview it again.
+- Or an approver rejects it with a note. The requester can withdraw it with
+  `/api/sql/changes/{id}/reject` (`approval_status: "withdrawn"`).
+- `ChangeRequest` carries `approval_status` (`not_required`, `required`, `pending`,
+  `approved`, `rejected`, `stale`, `expired`, `withdrawn`), `approval_reasons`,
+  `approved_by` (also for rejections), `approved_at` and `approval_note`.
+
+| Method | Path | Request | Response |
+|--------|------|---------|----------|
+| GET | `/api/approvals` | `?scope=pending` (approvers/admins; others 403) or `scope=mine` | `ApprovalItem[]` (`ChangeRequest` + `requester_email`, `approver_email`, `datasource_name`) |
+| GET | `/api/approvals/count` | — | `{pending}` (0 for non-approvers) |
+| GET | `/api/approvals/{id}` | — | `ApprovalItem` (requester or approver) |
+| POST | `/api/approvals/{id}/approve` | `{note?}` | `ApprovalItem` (executed). 403 own request or not an approver, 409 not pending or stale, 410 expired |
+| POST | `/api/approvals/{id}/reject` | `{note}` (required) | `ApprovalItem` (rejected) |
+| GET | `/api/admin/users` | — | `AdminUser[]` (admins) |
+| PATCH | `/api/admin/users/{id}` | `{role}` | `{id, email, role}`. 422 unknown role, 400 removing your own admin role |
+| GET | `/api/admin/users/{id}/tables` | — | `AdminUserTable[]` (columns with `protected_id`) |
+| POST | `/api/admin/protected-columns` | `{owner_user_id, table, column}` | 201 `{id, …}`. 404 unknown column, 409 already protected |
+| DELETE | `/api/admin/protected-columns/{id}` | — | `{status}` |
+
+Audit actions:
+- Requester's log: `request_approval`, then `approve` or `reject_approval`.
+- Approver's log: their `approve` or `reject_approval`.
+- `execute` records `plan_json.approved_by`.
+- Admins: `set_role`, `protect_column`, `unprotect_column`.
+
 ## SSE stream steps
 
 `POST /api/query` streams Server-Sent Events. Every event is `{step, status, payload?, ts}`.
