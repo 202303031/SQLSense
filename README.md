@@ -4,7 +4,8 @@ A multi-user web app where a person asks a question in plain English against the
 data (CSV or PDF uploads) and an agent writes, validates, runs, and (if needed) repairs the
 SQL, then returns the rows plus the SQL it used. Every statement, from the agent or typed by
 hand, runs in a database-enforced sandbox. Every write is previewed, confirmed, undoable and
-recorded in an append-only audit log, and risky changes can require a second person's approval.
+recorded in an append-only audit log that each user can download as a change log file, and
+risky changes require a second person's approval.
 
 ## Highlights
 
@@ -36,9 +37,14 @@ Every number below comes from `config.yaml`, the migrations, the test suite or
   row-level security shows each user only their own history. It records every read, NL query,
   upload, preview, confirmation, execution, rejection, undo and approval decision, including
   failures, with the affected columns, duration and model. Admins can filter it and export CSV.
-- **Approval workflow (in progress):** **4** access levels (viewer < editor < approver < admin),
-  protected columns, approval required for DANGEROUS and DDL changes, a **24 h** expiry, no
-  self-approval, and a staleness check that refuses to run a change if the data moved after the preview.
+- **Per-user change log files:** every user can download their own change log as readable
+  text (`.log`) or CSV, rendered on request from the audit log (not a second copy on disk), with
+  the formula-injection guard and up to **100,000** entries. Admins can download anyone's log.
+- **Approval workflow:** **4** access levels (viewer < editor < approver < admin), protected
+  columns, approval required for DANGEROUS and DDL changes, a **24 h** expiry, no
+  self-approval, and a staleness check that refuses to run a change if the data moved after the
+  preview. Approvers work from an Approvals page; admins manage roles and protected columns
+  from a Users and access page.
 - **Sandboxed PDF ingestion:** parsing runs in an isolated `python -I` child process with
   **120 s** CPU and **2 GB** memory limits and caps of **20 MB / 100 pages / 50 tables / 1M cells**.
   Ruled tables become SQL tables, the text becomes ~**1,000-char** passages with page citations,
@@ -49,8 +55,8 @@ Every number below comes from `config.yaml`, the migrations, the test suite or
 - **Execution-based evaluation:** `make eval` scores a model by whether its SQL returns the same
   rows as hand-written gold SQL, and reports accuracy, first-try vs repaired, p50/p95 latency
   and tokens. See [Eval results](#eval-results).
-- **Tested:** **145** backend test functions (pytest, 19 files, against real Postgres with a fake
-  LLM) and **56** frontend tests (Vitest + Testing Library), plus **9** Alembic migrations.
+- **Tested:** **165** backend test functions (pytest, 22 files, against real Postgres with a fake
+  LLM) and **63** frontend tests (Vitest + Testing Library), plus **9** Alembic migrations.
 
 ## Architecture overview
 
@@ -168,17 +174,43 @@ every executed change can be undone from its snapshot (`backend/safety/versions.
   their own rows.
 - **API:** `GET /api/history` (filter by table, action, class, status, date, datasource),
   `GET /api/history/{id}/diff` (before/after rows), and for admins `GET /api/admin/history` plus
-  `/export.csv`. Cells that start with `=`, `+`, `-` or `@` are escaped against CSV formula
-  injection.
-- **UI:** the History panel (own entries, before/after diffs, undo) and the admin history page
-  (all users, filters, paging, CSV export).
+  `/export.csv`. Cells that start with `=`, `+`, `-`, `@`, tab or CR are escaped against CSV
+  formula injection.
+- **UI:** the History panel (own entries, before/after diffs, undo, log download) and the admin
+  history page (all users, filters, paging, CSV export).
 - **Application logs:** a security event such as a role change during a write is logged on
   `sqlsense.security`. LLM fallbacks, embedding and ingest problems are logged on their module loggers.
 
-## Approval workflow (in progress, D38)
+### Change log files (D39)
 
-> Status: the policy, data model, migration (`a2b3c4d5e6f7`) and executor logic are written.
-> The HTTP endpoints and the UI for approvers are not built yet.
+Each user can download a log of their own changes, built on request from `audit_log`. There is
+deliberately no second copy in `logs/` on the server: it could drift from the database, it would
+not be protected by RLS, it would break with several API instances, and it would leave users'
+SQL in plain files.
+
+| | |
+|---|---|
+| Endpoints | `GET /api/history/export.log` / `export.csv` (own log, through the same RLS session as `/api/history`); `GET /api/admin/users/{id}/log.log` / `log.csv` (admins) |
+| Filters | Same as `/api/history`, plus `kind=changes` (default) or `kind=all` (adds reads and questions) |
+| Contents (`changes`) | Uploads, previews, confirmations and executions, rejections, undos, approval steps, and admin actions (`set_role`, `protect_column`, `unprotect_column`) |
+| `.log` format | Oldest first, UTC; one line per entry (time, ACTION, status, class, `table=`, `rows=`, `approver=`), then indented `columns:`, `request:`, `sql:`, `note:`, `error:` lines |
+| `.csv` columns | `time_utc, action, status, statement_class, table, columns, rows, user, approver, note, question, sql, error, change_request_id, datasource_id` |
+| Limits | Up to 100,000 entries; formula-injection guard on every cell |
+| UI | Download buttons in the History panel and on the Users and access page |
+
+Example `.log` lines (illustrative):
+
+```
+2026-12-17T10:42:03Z  PREVIEW           previewed    WRITE  table=employees  rows=4
+    columns: salary: update 4 rows
+    sql: UPDATE employees SET salary = salary * 1.1 WHERE department_id = 3
+2026-12-17T10:43:10Z  EXECUTE           executed     WRITE  table=employees  rows=4
+```
+
+## Approval workflow (D38)
+
+Code: `backend/safety/policy.py`, `backend/safety/executor.py`, migration `a2b3c4d5e6f7`;
+UI: `frontend/src/screens/Approvals.tsx`, `frontend/src/screens/AdminUsers.tsx`.
 
 **Access levels:** `viewer` < `editor` < `approver` < `admin`. New accounts are editors
 (existing `user` rows become `editor`), and emails in `ADMIN_EMAILS` become admins.
@@ -215,8 +247,15 @@ Rules:
 - **Staleness check:** before running, the change is dry-run again. If the affected row count or
   the target tables' row counts differ from the preview, it is not run. It becomes `stale`, and
   the requester must preview it again.
+- **Approvers see only the preview:** they decide from the stored preview (affected columns and
+  counts, up to 10 sample rows, warnings) and get no access to the requester's schema.
 - **Both sides are audited:** the decision is written to the approver's and the requester's
   history, with reasons and note.
+
+**Screens:** `/approvals` (approvers and admins) lists pending requests with a badge count,
+showing the preview, reasons and requester, with Approve or Reject (a note is required). Requesters
+see their waiting changes and can withdraw them. `/admin/users` (admins) sets each user's level,
+protects or unprotects columns of their tables, and downloads their change log.
 
 ## Agent graph
 
@@ -352,12 +391,13 @@ defensible reading, but not the gold result.
 
 | Suite | Count | Command |
 |---|---|---|
-| Backend (pytest, real Postgres, fake LLM) | 145 test functions in 19 files | `make test` |
+| Backend (pytest, real Postgres, fake LLM) | 165 test functions in 22 files | `make test` |
 | Backend, live providers | marked `live` | `make test-live` |
-| Frontend (Vitest + Testing Library) | 56 tests | `cd frontend && npm test` |
+| Frontend (Vitest + Testing Library) | 63 tests | `cd frontend && npm test` |
 
 Backend suites cover the classifier, the sandbox (role escapes, catalog access, limits), safe
-execution and undo, column impact, the audit log (append-only, RLS), isolation between users,
+execution and undo, column impact, approvals (roles, self-approval, staleness, expiry), the audit
+log (append-only, RLS) and change log files, isolation between users,
 migrations, CSV/PDF ingestion and re-upload, the agent routes, the eval harness, and an
 end-to-end smoke test (upload → ask → correct answer).
 
@@ -373,7 +413,7 @@ sqlsense/
     ingest/               csv_loader.py, pdf_extract.py, pdf_loader.py, describe.py, embedding.py
     safety/               classifier, policy, sandbox, executor, impact, versions, replace
     insights/             profiles and change reports
-    audit/                audit log (log.py), before/after diffs (diff.py)
+    audit/                audit log (log.py), before/after diffs (diff.py), change log files (export.py)
     core/                 config, LLM fallback chain
     practice/             problems.json
   evals/                  run_eval.py, results/
@@ -477,6 +517,13 @@ Full contract defined in `docs/api-contract.md`.
 | POST | `/api/sql/preview` | Dry-run a write; returns a change request to confirm |
 | POST | `/api/sql/changes/{id}/confirm` \| `reject` \| `undo` | Act on a change request |
 | GET | `/api/history` | The user's own audit history (`/api/history/{id}/diff` for before/after) |
+| GET | `/api/history/export.log` \| `export.csv` | The user's own change log file |
+| GET | `/api/approvals` | Pending requests (`scope=pending`, approvers) or your own (`scope=mine`); `/count` for the badge |
+| GET | `/api/approvals/{id}` | One approval request with its preview |
+| POST | `/api/approvals/{id}/approve` \| `reject` | Decide on someone else's request (reject needs a note) |
+| GET/PATCH | `/api/admin/users` (`/{id}`) | List users, set a user's access level (admins) |
+| GET | `/api/admin/users/{id}/tables` | A user's tables and columns with protection status (admins) |
+| GET | `/api/admin/users/{id}/log.log` \| `log.csv` | A user's change log file (admins) |
 | GET | `/api/versions/{id}/report` | What changed in a version and which queries it affects |
 | GET/POST/PATCH/DELETE | `/api/saved-queries` | Saved read queries |
 | GET | `/api/admin/history` | Everyone's history (admins; CSV at `/export.csv`) |
@@ -520,4 +567,8 @@ To run the web app against an API on another port: `API_URL=http://localhost:801
 - **PDFs:** ask about the tables as usual, or about the text ("what is the refund policy?").
   Text answers cite pages and show the passages they used. Only tables with ruling lines are
   detected; tables laid out with spaces alone are read as text.
-- **Admin history:** admins get a page with every user's audit entries, filters and CSV export.
+- **Change log:** download your own log of changes as text or CSV from the History panel.
+- **Approvals:** a change that needs approval shows "waiting for approval" after Confirm. An
+  approver decides on the Approvals page, and you can withdraw it until then.
+- **Admin:** a history page with every user's audit entries, filters and CSV export, and a Users
+  and access page for levels, protected columns and each user's change log.
