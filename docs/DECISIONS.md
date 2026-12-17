@@ -329,3 +329,25 @@ Rebuilding tables from OCR word boxes was rejected: misread digits and shifted c
 go into SQL as data that looks exact. Like the embedding model (D32), Tesseract is optional.
 Without it, scanned pages are listed as skipped with the reason, an upload with nothing else
 is a 400 that says so, and `/health` reports `ocr` as an optional check.
+
+### D37. Column impact comes from the statement, measured with its own expressions
+A preview said how many rows a write touches, not which columns or what they become. The
+columns come from the parsed statement:
+- UPDATE: its SET targets. INSERT: its column list.
+- ALTER: added, dropped, renamed and retyped columns.
+- DELETE, TRUNCATE, DROP TABLE: every column.
+
+For an UPDATE without FROM (the common, risky case), one read-only query on the user's sandbox
+role evaluates each SET expression against the rows the WHERE matches:
+`count(*) FILTER (WHERE col IS DISTINCT FROM expr)` (rows that really change, so
+`SET x = x` counts 0), the values that would become NULL, and a 10-row sample with each new
+value next to the old one. The expressions are the statement's own, so they already passed the
+classifier's function and table checks.
+
+Rejected: reading the new values back from the dry run with `RETURNING`. The rows have no key
+to pair them with the old ones, and a dry run of a large UPDATE would send back every row. An
+UPDATE with FROM lists its columns without counts, since its expressions depend on the join.
+
+The audit log keeps the columns and counts (new nullable `affected_columns`; still
+append-only), but not the expressions or sample values, so the log never becomes a copy of
+the data.

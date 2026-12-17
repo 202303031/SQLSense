@@ -12,7 +12,7 @@ const read: ReadResult = { columns: ['a'], rows: [[1]], row_count: 1, truncated:
                            duration_ms: 2, sql: 'SELECT 1 AS a' };
 const preview: PreviewResponse = {
   change_request_id: 'cr1', statement_class: 'WRITE', kind: 'update', sql: 'UPDATE t SET a = 1', target_tables: ['t'],
-  confirmation: 'confirm', affected_rows: 3, table_rows: { t: 10 }, sample_before: null, undo_available: true,
+  confirmation: 'confirm', affected_rows: 3, table_rows: { t: 10 }, sample_before: null, sample_after: null, columns: [], undo_available: true,
   warnings: [], expires_at: null,
 };
 const change = (status: string): ChangeRequest => ({

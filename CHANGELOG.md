@@ -2,6 +2,11 @@
 
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
+### Added (Phase 8: column impact)
+- Write previews list the **affected columns**: which columns an UPDATE sets (with its expression), an INSERT fills, an ALTER adds, drops, renames or retypes; every column for DELETE, TRUNCATE and DROP TABLE. For an UPDATE without FROM, each column also gets the number of rows whose value really changes and how many values would become NULL, and the sample rows show each changed value **before → after** (D37).
+- `PreviewResponse.columns` and `sample_after`; the same in a change request's `preview`.
+- The audit log records each write's affected columns (`audit_log.affected_columns`, migration `f1a2b3c4d5e6`), at preview, confirmation and execution. The History panel shows them.
+
 ### Added (Phase 7: PDF ingestion)
 - PDF uploads (`POST /api/datasources/upload` with a `.pdf`, up to 20 MB and 100 pages): one datasource per PDF, a table per detected (ruled) table named `<name>_p<page>_<n>`, with a table continued on the next page under the same header merged into one, and the text outside the tables stored as passages for questions. Thousands separators in table cells are read as numbers. The response's `report` lists the tables, the pages that gave text, OCR'd pages and what was skipped and why (D33, D34, defect #4).
 - Document answers: questions nearer a PDF's text than its tables are answered from the passages by a new `answer_document` agent step. The answer cites pages, and the stream's `answer` gains `kind` (`sql` | `document`) and `sources` (`{page, text, ocr}`). Without an LLM the passages are the answer; without embeddings, text-only PDFs use full-text search (D33).

@@ -9,7 +9,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const entry = (over: Partial<HistoryEntry>): HistoryEntry => ({
   id: 'h1', user_id: 'u', session_id: null, timestamp: new Date().toISOString(), action_type: 'execute',
-  datasource_id: 'ds', change_request_id: 'cr1', original_nl_request: null, generated_sql: null,
+  datasource_id: 'ds', change_request_id: 'cr1', original_nl_request: null, generated_sql: null, affected_columns: null,
   final_sql_executed: 'UPDATE t SET a = 1', statement_class: 'WRITE', target_table: 't', rows_affected: 3,
   status: 'executed', error: null, before_snapshot_ref: null, after_version_ref: null, duration_ms: 4,
   model_used: null, undo_available: false, ...over,

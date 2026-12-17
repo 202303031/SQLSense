@@ -196,6 +196,17 @@ export interface ReadResult {
 }
 
 /** POST /api/sql/preview */
+/** How a write changes one column (from the dry run). Counts are missing when they could not be measured. */
+export interface ColumnImpact {
+  name: string;
+  action: 'update' | 'insert' | 'delete' | 'drop' | 'add' | 'rename' | 'retype' | 'alter' | 'merge' | string;
+  expression?: string;
+  new_name?: string;
+  new_type?: string;
+  rows_changed?: number;
+  nulls_added?: number;
+}
+
 export interface PreviewResponse {
   change_request_id: string;
   statement_class: StatementClass;
@@ -206,6 +217,9 @@ export interface PreviewResponse {
   affected_rows: number;
   table_rows: Record<string, number>;
   sample_before: Rows | null;
+  /** UPDATE: each updated column's new value for every row of `sample_before`, in the same order. */
+  sample_after: Record<string, unknown[]> | null;
+  columns: ColumnImpact[];
   undo_available: boolean;
   warnings: string[];
   expires_at: string | null;
@@ -225,6 +239,8 @@ export interface ChangeRequest {
     affected_rows?: number;
     table_rows?: Record<string, number>;
     sample_before?: Rows | null;
+    sample_after?: Record<string, unknown[]> | null;
+    columns?: ColumnImpact[];
     undo_available?: boolean;
     warnings?: string[];
   } | null;
@@ -259,6 +275,8 @@ export interface HistoryEntry {
   after_version_ref: string | null;
   duration_ms: number | null;
   model_used: string | null;
+  /** Writes: which columns changed and how (no expressions or samples). */
+  affected_columns: ColumnImpact[] | null;
   undo_available: boolean;
 }
 

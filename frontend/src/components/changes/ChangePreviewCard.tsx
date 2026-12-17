@@ -1,6 +1,7 @@
 import type { PreviewResponse } from '../../api/types';
 import ResultTable from '../notebook/ResultTable';
 import ClassBadge from './ClassBadge';
+import { ColumnImpactList, SampleDiff } from './ColumnImpact';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 
 /** What a previewed change would do, from its dry run. */
@@ -33,7 +34,11 @@ export default function ChangePreviewCard({ preview }: { preview: PreviewRespons
         <RotateCcw className="w-3.5 h-3.5" />
         {preview.undo_available ? 'You can undo this change afterwards.' : 'This change cannot be undone.'}
       </p>
-      {preview.sample_before && preview.sample_before.rows.length > 0 && (
+      <ColumnImpactList columns={preview.columns ?? []} />
+      {preview.sample_before && preview.sample_before.rows.length > 0 && preview.sample_after && (
+        <SampleDiff before={preview.sample_before} after={preview.sample_after} />
+      )}
+      {preview.sample_before && preview.sample_before.rows.length > 0 && !preview.sample_after && (
         <ResultTable title="Rows that would change (sample, before)" columns={preview.sample_before.columns}
                      rows={preview.sample_before.rows} maxHeight="max-h-[240px]" />
       )}

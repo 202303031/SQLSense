@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { describeImpact } from '../../lib/columnImpact';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import type { HistoryEntry } from '../../api/types';
@@ -70,6 +71,13 @@ function Entry({ e }: { e: HistoryEntry }) {
             {e.duration_ms !== null && <span>{e.duration_ms} ms</span>}
             {e.model_used && <span>{e.model_used}</span>}
           </div>
+          {e.affected_columns && e.affected_columns.length > 0 && (
+            <div className="text-xs text-primary-muted" aria-label="Columns changed">
+              columns: {e.affected_columns.map((c) => (
+                `${c.name} (${describeImpact(c)}${c.rows_changed !== undefined ? `, ${c.rows_changed} rows` : ''})`
+              )).join(' · ')}
+            </div>
+          )}
           {e.error && <div className="text-xs text-semantic-error">{e.error}</div>}
           {hasDiff && <Diff entryId={e.id} />}
           {e.undo_available && e.change_request_id && (

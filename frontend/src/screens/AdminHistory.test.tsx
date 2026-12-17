@@ -13,7 +13,7 @@ import AdminHistory from './AdminHistory';
 afterEach(() => { cleanup(); vi.restoreAllMocks(); queryClient.clear(); window.history.pushState({}, '', '/'); });
 
 const entry = (over: Partial<AdminHistoryEntry>): AdminHistoryEntry => ({
-  id: 'h1', user_id: 'u1', email: 'ann@example.com', session_id: null, timestamp: new Date().toISOString(),
+  id: 'h1', user_id: 'u1', email: 'ann@example.com', session_id: null, timestamp: new Date().toISOString(), affected_columns: null,
   action_type: 'sql_read', datasource_id: 'ds', change_request_id: null, original_nl_request: null,
   generated_sql: null, final_sql_executed: 'SELECT 1', statement_class: 'READ', target_table: 't', rows_affected: 1,
   status: 'executed', error: null, before_snapshot_ref: null, after_version_ref: null, duration_ms: 3,

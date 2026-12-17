@@ -300,7 +300,8 @@ To run the web app against an API on another port: `API_URL=http://localhost:801
 ### Using the app
 
 - **Ask / SQL**: ask a question in plain English, or switch the composer to SQL. Reads run
-  directly. Writes show a dry-run preview first (rows affected, a sample of those rows,
+  directly. Writes show a dry-run preview first (rows affected, the affected columns with how
+  many rows each changes and the values before → after, a sample of those rows,
   warnings, whether undo is possible) and only run after Confirm; dangerous changes need the
   table name typed. Executed changes can be undone from the cell or from History.
 - **Side panel**: Schema, History (your own actions, with before/after diffs), Versions

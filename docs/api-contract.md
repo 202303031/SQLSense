@@ -70,6 +70,26 @@ other file types. A failing table fails the whole upload and nothing is kept.
 `confirmation` is `none` (reads), `confirm`, or `type_table_name`: the request must then send
 `confirm_phrase` equal to the target table's name. A preview expires at `expires_at`.
 
+`PreviewResponse.columns` lists the columns the change touches (`ColumnImpact`):
+- `action`:
+  - `update`, with the SET `expression`
+  - `insert`
+  - `delete` (every column of the deleted rows; also TRUNCATE)
+  - `drop` (DROP TABLE, or ALTER … DROP COLUMN)
+  - `add` (`new_type`)
+  - `rename` (`new_name`)
+  - `retype` (`new_type`)
+  - `alter`
+  - `merge`
+- `rows_changed`: for an UPDATE without FROM, the rows whose value really changes; for
+  whole-row statements, the rows affected.
+- `nulls_added`: for an UPDATE, the non-NULL values that would become NULL.
+
+For such an UPDATE, `sample_before` holds up to 10 matching rows, and `sample_after` gives
+each updated column's new value for those rows, in the same order (`null` otherwise). The same
+fields are in a change request's `preview`. Audit entries (`HistoryEntry.affected_columns`)
+keep the columns and counts, but not expressions or samples.
+
 ### History, versions, change reports, saved queries
 
 | Method | Path | Request | Response |
