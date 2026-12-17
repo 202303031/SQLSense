@@ -382,3 +382,19 @@ Rejected:
 - Sharing schemas with approvers: it would break the per-user isolation (D23–D25).
 
 Approvals are switched off in the older safety tests and on in the tests marked `approvals`.
+
+### D39. The per-user log file is rendered from the audit log, not written to disk
+Each user's log file of changes is produced on request from `audit_log`, which is
+append-only, protected by row-level security and already records every step with its time,
+SQL, affected columns (D37) and approver (D38).
+
+Rejected: also appending to `logs/<user>.log` on the server. A second copy can drift from the
+database, it isn't protected by RLS, it breaks with more than one API instance, and it leaves
+users' SQL and data in plain files.
+
+The file comes in two forms:
+- CSV for spreadsheets, with the formula guard from Phase 6.
+- Readable text: one line per entry with the details indented below, oldest first like any log.
+
+It contains changes only unless asked for everything. A user gets theirs through the same RLS
+session as `/api/history`; admins get anyone's.

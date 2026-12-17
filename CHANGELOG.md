@@ -2,6 +2,11 @@
 
 ## [Unreleased] — v2 upgrade (`upgrade/sqlsense-v2`)
 
+### Added (Phase 10: change log files)
+- Every user can download their **change log** from the History tab, as text (`.log`) or CSV, and admins can download any user's from Users and access. Each entry has the UTC time, action, status, table, affected columns, rows, approver and note, and the SQL. Entries are oldest first, changes only by default (`kind=all` adds reads and questions) (D39).
+- `GET /api/history/export.{log,csv}`, `GET /api/admin/users/{id}/log.{log,csv}`.
+- History shows approval steps and admin actions with their own labels and statuses (pending, approved, stale).
+
 ### Added (Phase 9: access levels and approvals)
 - Roles **viewer < editor < approver < admin**. Viewers only read; existing users and new accounts are editors (D38).
 - **Approvals.** DANGEROUS and DDL changes, and changes to columns an admin **protected**, wait after the requester confirms. An approver or admin who is not the requester approves (the change then runs as the requester, only if a fresh dry run still affects the same rows) or rejects with a note. Requests expire after `approval.ttl_hours` (24) and can be withdrawn. Admins' own changes never wait. Re-uploads of tables with protected columns wait too.

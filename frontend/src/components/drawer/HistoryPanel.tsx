@@ -1,14 +1,15 @@
 import { useState } from 'react';
 import { describeImpact } from '../../lib/columnImpact';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { api } from '../../api/client';
+import { api, errorMessage, type LogFormat } from '../../api/client';
+import { download } from '../../lib/download';
 import type { HistoryEntry } from '../../api/types';
 import { undoChange } from '../../lib/runners';
 import { when } from '../../lib/format';
 import { ACTIONS, STATUSES, STATUS_CLS } from '../../lib/history';
 import ClassBadge from '../changes/ClassBadge';
 import ResultTable from '../notebook/ResultTable';
-import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download, RotateCcw } from 'lucide-react';
 
 const PAGE = 50;
 
@@ -96,6 +97,28 @@ function Entry({ e }: { e: HistoryEntry }) {
   );
 }
 
+/** Download the user's change log (all their datasources): time, action, table, columns, rows, approver, SQL. */
+function LogDownload() {
+  const [error, setError] = useState<string | null>(null);
+  const get = async (fmt: LogFormat) => {
+    setError(null);
+    try {
+      download(await api.history.exportLog(fmt), `sqlsense_change_log.${fmt}`);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+  const btn = 'flex items-center gap-1 hover:text-white border border-slate-hairline rounded px-2 py-0.5';
+  return (
+    <div className="flex items-center gap-2 text-xs text-primary-muted">
+      <span>Your change log:</span>
+      <button onClick={() => get('log')} aria-label="Download change log as text" className={btn}><Download className="w-3 h-3" />.log</button>
+      <button onClick={() => get('csv')} aria-label="Download change log as CSV" className={btn}><Download className="w-3 h-3" />.csv</button>
+      {error && <span role="alert" className="text-semantic-error">{error}</span>}
+    </div>
+  );
+}
+
 /** The user's own audit history for this datasource (row-level security on the server). */
 export default function HistoryPanel({ datasourceId }: { datasourceId: string }) {
   const [action, setAction] = useState('');
@@ -119,6 +142,7 @@ export default function HistoryPanel({ datasourceId }: { datasourceId: string })
           {STATUSES.map((s) => <option key={s} value={s}>{s.replace('_', ' ')}</option>)}
         </select>
       </div>
+      <LogDownload />
       {isLoading && <div className="text-sm text-primary-muted animate-pulse">Loading history…</div>}
       {error && <div className="text-sm text-semantic-error">Could not load history.</div>}
       {data && data.items.length === 0 && <div className="text-sm text-primary-muted">Nothing here yet.</div>}

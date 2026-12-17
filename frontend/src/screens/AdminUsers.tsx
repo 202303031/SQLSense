@@ -1,8 +1,9 @@
 import { Fragment, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ChevronDown, ChevronRight, Lock, Unlock, Users } from 'lucide-react';
-import { api, errorMessage } from '../api/client';
+import { ArrowLeft, ChevronDown, ChevronRight, Download, Lock, Unlock, Users } from 'lucide-react';
+import { api, errorMessage, type LogFormat } from '../api/client';
+import { download } from '../lib/download';
 import { ROLES, type AdminUser, type Role } from '../api/types';
 import { useAuthStore } from '../store/useAuthStore';
 
@@ -86,11 +87,23 @@ function Row({ u, self }: { u: AdminUser; self: boolean }) {
           {error && <div role="alert" className="text-xs text-semantic-error">{error}</div>}
         </td>
         <td className="py-2 pr-3 text-right text-primary-muted">{u.datasource_count}</td>
+        <td className="py-2 pr-2 text-right whitespace-nowrap">
+          {(['log', 'csv'] as LogFormat[]).map((fmt) => (
+            <button key={fmt} aria-label={`Download change log of ${u.email} as ${fmt === 'log' ? 'text' : 'CSV'}`}
+                    onClick={async () => {
+                      try { download(await api.admin.userLog(u.id, fmt), `sqlsense_log_${u.email.split('@')[0]}.${fmt}`); }
+                      catch (e) { setError(errorMessage(e)); }
+                    }}
+                    className="ml-1 inline-flex items-center gap-1 text-xs text-primary-muted hover:text-white border border-slate-hairline rounded px-2 py-0.5">
+              <Download className="w-3 h-3" />.{fmt}
+            </button>
+          ))}
+        </td>
       </tr>
       {open && (
         <tr className="border-b border-slate-hairline/60">
           <td />
-          <td colSpan={3} className="pb-4 pr-2">
+          <td colSpan={4} className="pb-4 pr-2">
             <p className="text-xs text-primary-muted mb-2">Changes to a protected column wait for an approver.</p>
             <Tables user={u} />
           </td>
@@ -118,7 +131,7 @@ export default function AdminUsers() {
           <table className="w-full text-sm" aria-label="Users">
             <thead className="text-xs text-primary-muted text-left border-b border-slate-hairline">
               <tr><th className="w-8" /><th className="py-2 font-medium">User</th><th className="py-2 font-medium">Access level</th>
-                <th className="py-2 pr-3 font-medium text-right">Datasources</th></tr>
+                <th className="py-2 pr-3 font-medium text-right">Datasources</th><th className="py-2 pr-2 font-medium text-right">Change log</th></tr>
             </thead>
             <tbody>{data.map((u) => <Row key={u.id} u={u} self={u.id === me?.id} />)}</tbody>
           </table>

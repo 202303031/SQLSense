@@ -41,4 +41,25 @@ describe('HistoryPanel', () => {
     fireEvent.change(screen.getByLabelText('Action'), { target: { value: 'undo' } });
     await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ action_type: 'undo', offset: 0 })));
   });
+
+  it("downloads the user's change log as text or CSV", async () => {
+    vi.spyOn(api.history, 'list').mockResolvedValue({ total: 0, items: [] });
+    const exportLog = vi.spyOn(api.history, 'exportLog').mockResolvedValue(new Blob(['# log']));
+    const created = vi.fn(() => 'blob:x');
+    Object.assign(URL, { createObjectURL: created, revokeObjectURL: vi.fn() });
+    renderWithQuery(<HistoryPanel datasourceId="ds" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Download change log as text' }));
+    await waitFor(() => expect(exportLog).toHaveBeenCalledWith('log'));
+    await waitFor(() => expect(created).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Download change log as CSV' }));
+    await waitFor(() => expect(exportLog).toHaveBeenCalledWith('csv'));
+  });
+
+  it('shows why the download failed', async () => {
+    vi.spyOn(api.history, 'list').mockResolvedValue({ total: 0, items: [] });
+    vi.spyOn(api.history, 'exportLog').mockRejectedValue(new Error('Session expired'));
+    renderWithQuery(<HistoryPanel datasourceId="ds" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Download change log as CSV' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Session expired');
+  });
 });

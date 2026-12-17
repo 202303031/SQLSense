@@ -96,6 +96,8 @@ keep the columns and counts, but not expressions or samples.
 |--------|------|---------|----------|
 | GET | `/api/history` | `?datasource_id=&action_type=&status=&statement_class=&table=&date_from=&date_to=&limit=&offset=` | `{total, items: HistoryEntry[]}` (own entries only) |
 | GET | `/api/history/{id}/diff` | — | `HistoryDiff` |
+| GET | `/api/history/export.log` / `export.csv` | same filters as `/api/history` (no paging) + `kind=changes` (default) or `all` | The caller's own change log as a file, oldest first (D39) |
+| GET | `/api/admin/users/{id}/log.log` / `log.csv` | same | That user's change log (admins) |
 | GET | `/api/admin/history` | same filters + `user_id=&email=` | `{total, items}` (admins) |
 | GET | `/api/admin/history/export.csv` | same filters + `user_id=&email=` (no paging; at most 100,000 rows) | CSV (admins). Text starting with `= + - @`, tab or CR gets a leading `'` so spreadsheets do not run it as a formula |
 | GET | `/api/versions/{id}/report` | — | `VersionReport` |
@@ -147,6 +149,19 @@ Audit actions:
 - Approver's log: their `approve` or `reject_approval`.
 - `execute` records `plan_json.approved_by`.
 - Admins: `set_role`, `protect_column`, `unprotect_column`.
+
+### Change log files (D39)
+
+A change log has one entry per audited action, oldest first, with UTC times.
+- `kind=changes` keeps uploads, previews, confirmations and executions, rejections, undos,
+  approval steps and admin changes; `all` adds reads and questions.
+- `.csv` columns: `time_utc, action, status, statement_class, table, columns, rows, user,
+  approver, note, question, sql, error, change_request_id, datasource_id`. `columns` reads like
+  `salary: update 4 rows; rating: drop`. Cells starting with `= + - @`, tab or CR get a
+  leading `'`.
+- `.log` is plain text: a header line with the user and export time, then one line per entry
+  (time, ACTION, status, class, `table=`, `rows=`, `approver=`), followed by indented
+  `columns:`, `request:`, `sql:`, `note:` and `error:` lines.
 
 ## SSE stream steps
 

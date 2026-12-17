@@ -6,6 +6,7 @@ import { api, errorMessage } from '../api/client';
 import type { AdminHistoryEntry, AdminHistoryFilters } from '../api/types';
 import ClassBadge from '../components/changes/ClassBadge';
 import { when } from '../lib/format';
+import { download } from '../lib/download';
 import { ACTIONS, STATUSES, STATUS_CLS } from '../lib/history';
 
 const PAGE = 50;
@@ -20,14 +21,6 @@ function dayBound(day: string, end: boolean): string | undefined {
   return d.toISOString();
 }
 
-function download(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
-  const a = Object.assign(document.createElement('a'), { href: url, download: name });
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
 
 function Row({ e }: { e: AdminHistoryEntry }) {
   const [open, setOpen] = useState(false);

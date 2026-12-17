@@ -80,6 +80,14 @@ async function request<T>(path: string, init: RequestInit & { json?: unknown } =
 }
 
 const get = <T>(path: string) => request<T>(path);
+
+export type LogFormat = 'log' | 'csv';
+
+async function blobOf(url: string): Promise<Blob> {
+  const res = await fetch(url, { headers: headers(false) });
+  if (!res.ok) throw await toApiError(res);
+  return res.blob();
+}
 const post = <T>(path: string, json?: unknown) => request<T>(path, { method: 'POST', json: json ?? {} });
 
 function qs(params: Record<string, string | number | undefined | null>): string {
@@ -137,6 +145,9 @@ export const api = {
   history: {
     list: (f: HistoryFilters = {}) => get<HistoryPage>(`/history${qs({ ...f })}`),
     diff: (entryId: string) => get<HistoryDiff>(`/history/${entryId}/diff`),
+    /** The caller's own change log, oldest first: `log` (text) or `csv`. `kind: 'all'` adds reads and questions. */
+    exportLog: (fmt: LogFormat, f: { datasource_id?: string; kind?: 'changes' | 'all' } = {}) =>
+      blobOf(`/api/history/export.${fmt}${qs({ ...f })}`),
   },
 
   admin: {
@@ -155,6 +166,8 @@ export const api = {
     protect: (ownerUserId: string, table: string, column: string) =>
       post<{ id: string }>('/admin/protected-columns', { owner_user_id: ownerUserId, table, column }),
     unprotect: (id: string) => request<void>(`/admin/protected-columns/${id}`, { method: 'DELETE' }),
+    /** Any user's change log, as `history.exportLog` gives it to them. */
+    userLog: (userId: string, fmt: LogFormat) => blobOf(`/api/admin/users/${userId}/log.${fmt}`),
   },
 
   /** Changes waiting for an approver (approvers and admins), or the caller's own (`mine`). */
