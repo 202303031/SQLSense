@@ -11,10 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.config import cfg
 from ..db.database import engine, get_db
-from ..db.isolation import SNAPSHOT_SCHEMA, adopt_table
+from ..db.isolation import SNAPSHOT_SCHEMA, adopt_table, work_schema
 from ..db.models import Datasource, DocumentChunk, ProtectedColumn, TableEmbedding, TableVersion, User
 from ..audit import log as audit
-from ..safety import executor, replace, sandbox, versions
+from ..safety import executor, replace, sandbox, versions, worksession
 from ..ingest.csv_loader import IngestError, assert_identifier, ingest_csv, unique_table_name
 from ..ingest import pdf_extract, pdf_loader
 from ..ingest.describe import describe_table
@@ -197,6 +197,8 @@ async def reupload(
     _writer(current_user)
     kind = _file_kind(file)
     ds = await _owned_datasource(db, datasource_id, current_user)
+    if await worksession.blocks_reupload(current_user, ds.id):
+        raise HTTPException(status_code=409, detail="This datasource has an open edit session: commit or roll it back first")
     tables = await _tables_of(db, ds.id)
     if table is None:
         if len(tables) != 1:
@@ -250,6 +252,7 @@ async def delete_datasource(
     db: AsyncSession = Depends(get_db),
 ):
     ds = await _owned_datasource(db, datasource_id, current_user)
+    await worksession.end_for_datasource(current_user, ds.id)  # drop working copies first (D40)
     schema_name = assert_identifier(current_user.schema_name)
     for t in await _tables_of(db, ds.id):
         await db.execute(text(f'DROP TABLE IF EXISTS "{schema_name}"."{assert_identifier(t)}"'))
@@ -278,10 +281,11 @@ async def get_schema(
 ):
     ds = await _owned_datasource(db, datasource_id, current_user)
     tables = await _tables_of(db, ds.id)
+    scope = await worksession.scope_for(current_user, ds.id)  # in an edit session: the copies' columns
     rows = await db.execute(
         text("""SELECT table_name, column_name, data_type FROM information_schema.columns
                 WHERE table_schema = :s AND table_name = ANY(:t) ORDER BY table_name, ordinal_position"""),
-        {"s": current_user.schema_name, "t": tables},
+        {"s": work_schema(current_user.schema_name) if scope else current_user.schema_name, "t": tables},
     )
     protected = set((await db.execute(select(ProtectedColumn.table_name, ProtectedColumn.column_name).where(
         ProtectedColumn.owner_user_id == current_user.id))).all())
@@ -303,7 +307,8 @@ async def preview(
     if table not in await _tables_of(db, ds.id):
         raise HTTPException(status_code=404, detail="Table not found")
     try:
-        out = await sandbox.run_read(current_user.schema_name, f'SELECT * FROM "{assert_identifier(table)}" LIMIT {limit}', limit)
+        with worksession.scoped(await worksession.scope_for(current_user, ds.id)):
+            out = await sandbox.run_read(current_user.schema_name, f'SELECT * FROM "{assert_identifier(table)}" LIMIT {limit}', limit)
     except executor.SafetyError as e:
         raise HTTPException(status_code=e.status_code, detail=str(e))
     return PreviewResponse(columns=out.columns, rows=out.rows)

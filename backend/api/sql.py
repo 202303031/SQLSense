@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.database import get_db
 from ..db.models import ChangeRequest, Datasource, User
-from ..safety import executor
+from ..safety import executor, worksession
 from ..safety.classifier import classify
 from ..safety.policy import decide
 from .deps import get_current_user
@@ -67,7 +67,8 @@ async def run_read(req: SqlRequest, user: User = Depends(get_current_user), db: 
     """READ statements only. Anything else must go through /preview and /changes/{id}/confirm."""
     await _check_datasource(db, user, req.datasource_id)
     try:
-        r = await executor.read(user, req.sql, ctx={**ctx, "datasource_id": req.datasource_id})
+        with worksession.scoped(await worksession.scope_for(user, req.datasource_id)):  # D40
+            r = await executor.read(user, req.sql, ctx={**ctx, "datasource_id": req.datasource_id})
     except executor.SafetyError as e:
         raise _http(e)
     return jsonable_encoder(r.__dict__)
@@ -78,7 +79,8 @@ async def preview(req: SqlRequest, user: User = Depends(get_current_user), db: A
                   ctx: dict = Depends(session_ctx)):
     await _check_datasource(db, user, req.datasource_id)
     try:
-        p = await executor.preview(user, req.sql, req.datasource_id, ctx)
+        with worksession.scoped(await worksession.scope_for(user, req.datasource_id)):  # D40
+            p = await executor.preview(user, req.sql, req.datasource_id, ctx)
     except executor.SafetyError as e:
         raise _http(e)
     return jsonable_encoder({

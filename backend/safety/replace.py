@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from types import SimpleNamespace
 from datetime import datetime, timezone
 from typing import Any, BinaryIO
 
@@ -53,11 +54,14 @@ async def cleanup_expired(user: User) -> None:
         await s.commit()
 
 
-async def preview_replace(user: User, datasource_id: str, table: str, fileobj: BinaryIO, filename: str,
+async def preview_replace(user: User, datasource_id: str, table: str, fileobj: BinaryIO | None, filename: str,
                           ctx: dict | None = None, *, read_options: dict | None = None,
-                          source: dict | None = None) -> tuple[ChangeRequest, dict[str, Any]]:
+                          source: dict | None = None, from_relation: str | None = None,
+                          work_session: dict | None = None) -> tuple[ChangeRequest, dict[str, Any]]:
     """`fileobj` is CSV (for a PDF: one of its tables as CSV, see backend/ingest/pdf_loader.py).
-    `source` is stored with the change request and becomes the new version's source."""
+    `source` is stored with the change request and becomes the new version's source.
+    `from_relation` (instead of a file): a qualified table to stage, an edit session's working
+    copy (D40); `work_session` then is {id, risky, columns} for the approval decision."""
     from backend.safety.executor import PREVIEW_TTL, Conflict, Forbidden, NotFound, protected_columns, sql_hash
     from backend.safety.policy import approval_reasons
 
@@ -83,7 +87,13 @@ async def preview_replace(user: User, datasource_id: str, table: str, fileobj: B
         raise Forbidden("Your account can only read data (viewer)")
 
     stage = f"stage_{uuid.uuid4().hex}"
-    result = await ingest_csv(fileobj, stage, SNAPSHOT_SCHEMA, engine, read_options=read_options)  # raises IngestError
+    if from_relation is not None:
+        async with engine.begin() as conn:
+            await conn.execute(text(f"CREATE TABLE {SNAPSHOT_SCHEMA}.{stage} AS SELECT * FROM {from_relation}"))
+            n = (await conn.execute(text(f"SELECT count(*) FROM {SNAPSHOT_SCHEMA}.{stage}"))).scalar()
+        result = SimpleNamespace(row_count=int(n))
+    else:
+        result = await ingest_csv(fileobj, stage, SNAPSHOT_SCHEMA, engine, read_options=read_options)  # raises IngestError
     try:
         async with AsyncSessionLocal() as s:
             await versions.grant_owner_read(s, schema, stage)  # the report reads it on the sandbox
@@ -106,11 +116,15 @@ async def preview_replace(user: User, datasource_id: str, table: str, fileobj: B
             warnings.append("Columns changed: indexes that no longer apply will be dropped")
         if pending:
             warnings.append(f"{len(pending)} other re-upload(s) of your tables are waiting for confirmation")
-        statement_class = "DANGEROUS" if breaking or not undo_ok else "WRITE"
-        # A re-upload replaces every value, so a table with protected columns always waits (D38).
-        reasons = approval_reasons(statement_class, user.role, [{"name": c["name"]} for c in live.columns or []], protected)
+        risky = bool(work_session and work_session.get("risky"))
+        statement_class = "DANGEROUS" if breaking or not undo_ok or risky else "WRITE"
+        # A re-upload replaces every value, so a table with protected columns always waits (D38);
+        # a commit only counts the columns the session's statements changed.
+        touched = work_session["columns"] if work_session else [c["name"] for c in live.columns or []]
+        reasons = approval_reasons(statement_class, user.role, [{"name": c} for c in touched], protected)
         clean_name = re.sub(r"[^\w.\- ]", "_", filename)[:120]
-        sql = f"-- replace table {table} with uploaded file {clean_name} ({result.row_count} rows)"
+        sql = (f"-- commit edit session: replace table {table} with its working copy ({result.row_count} rows)"
+               if work_session else f"-- replace table {table} with uploaded file {clean_name} ({result.row_count} rows)")
         cr = ChangeRequest(
             id=str(uuid.uuid4()), user_id=user.id, datasource_id=datasource_id, sql=sql, sql_hash=sql_hash(sql),
             statement_class=statement_class, kind=KIND, target_tables=[table],
@@ -118,7 +132,8 @@ async def preview_replace(user: User, datasource_id: str, table: str, fileobj: B
             preview={"affected_rows": result.row_count, "table_rows": {table: live.row_count}, "sample_before": None,
                      "undo_available": undo_ok, "warnings": warnings, "staged_table": stage,
                      "base_version_id": old.version_id,
-                     "filename": clean_name, "source": source, "report": report},
+                     "filename": clean_name, "source": source, "report": report,
+                     **({"commit_of_work_session": work_session["id"]} if work_session else {})},
             confirm_phrase=table if breaking or not undo_ok else None,
             status="previewed", expires_at=datetime.now(timezone.utc) + PREVIEW_TTL,
         )
@@ -126,7 +141,7 @@ async def preview_replace(user: User, datasource_id: str, table: str, fileobj: B
             s.add(cr)
             await audit.record(s, user_id=user.id, action_type="preview", session_id=ctx.get("session_id"),
                                datasource_id=datasource_id, change_request_id=cr.id,
-                               original_nl_request=f"reupload {clean_name}", generated_sql=sql,
+                               original_nl_request=f"commit {table}" if work_session else f"reupload {clean_name}", generated_sql=sql,
                                statement_class=cr.statement_class, target_table=[table],
                                rows_affected=result.row_count, status="previewed")
             await s.commit()

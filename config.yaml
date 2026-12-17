@@ -53,6 +53,9 @@ approval:                       # D38; roles: viewer < editor < approver < admin
   required_for: [DANGEROUS, DDL] # statement classes that wait for an approver (admins never wait)
   ttl_hours: 24                  # a request not decided by then expires
 
+work_session:                   # D40: edit sessions on working copies
+  idle_hours: 12                 # a session unused this long is rolled back
+
 safety:
   # Admins always may run DDL; set true to let every user create/drop indexes and tables.
   users_can_run_ddl: false

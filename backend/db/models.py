@@ -86,6 +86,26 @@ class ProtectedColumn(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class WorkSession(Base):
+    """An edit session: a datasource's tables copied to `<schema>_work`, changed there, then
+    committed (replacing the originals) or rolled back (D40)."""
+    __tablename__ = "work_sessions"
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False)
+    datasource_id = Column(String, ForeignKey("datasources.id", ondelete="CASCADE"), nullable=False)
+    status = Column(String, nullable=False, server_default="active")  # active | committing | committed | rolled_back | expired
+    tables = Column(JSON, nullable=False)
+    base_versions = Column(JSON, nullable=False)
+    columns_touched = Column(JSON, nullable=False)
+    statements = Column(Integer, nullable=False, server_default="0")
+    risky = Column(Boolean, nullable=False, server_default="false")
+    commit_change_request_ids = Column(JSON, nullable=True)
+    started_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_activity_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+
+
 class TableVersion(Base):
     """One row per state of a user table. The live table always holds the latest version.
 

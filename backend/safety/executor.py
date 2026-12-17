@@ -27,8 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.audit import log as audit
 from backend.core.config import cfg
 from backend.db.database import AsyncSessionLocal
-from backend.db.isolation import reset_scope, rw_role, set_user_scope
-from backend.db.models import ChangeRequest, ProtectedColumn, TableVersion, User
+from backend.db.isolation import WorkScope, current_work, reset_scope, rw_role, set_user_scope, work_schema, work_scope
+from backend.db.models import ChangeRequest, ProtectedColumn, TableVersion, User, WorkSession
 from backend.safety import impact, replace, sandbox, versions
 from backend.safety.classifier import Classification, StatementClass, classify, referenced_tables
 from backend.safety.errors import Conflict, Forbidden, Gone, NotFound, SafetyError, TooBusy  # noqa: F401 (re-exported)
@@ -168,7 +168,7 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
             elif t not in owned:
                 raise NotFound(f"Table {t} not found")
 
-        states = {t: await versions.table_state(s, schema, t) for t in targets if t in owned}
+        states = {t: await _table_state(s, schema, t) for t in targets if t in owned}
         table_rows = {t: st.row_count for t, st in states.items()}
         protected = await protected_columns(s, user.id, targets[0]) if targets else set()
         await s.rollback()
@@ -219,19 +219,27 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
         except Exception as e:  # noqa: BLE001 - the column names are still shown without the counts
             log.info("column impact not measured: %s", _err(e))
     columns = [i.to_json() for i in impacts]
-    reasons = approval_reasons(c.statement_class.value, user.role, columns, protected)
     if c.kind in ("update", "delete") and targets and affected and affected == table_rows.get(targets[0]):
         warnings.append(f"This changes every row in {targets[0]} ({affected})")
         c.statement_class = StatementClass.DANGEROUS
         pol = decide(c, user.role)
 
-    if c.kind in INVERSE_SQL_KINDS:
-        undo_available = c.kind == "analyze" or _inverse_sql(c, index_def) is not None
+    ws = current_work(schema)
+    if ws:
+        # In an edit session only the working copy changes: no approval now (the commit gets one)
+        # and no undo of single statements (roll the session back instead). D40.
+        undo_available, reasons = False, []
+        warnings.append("Edit session: this changes the working copy; the original changes only when you commit")
     else:
-        undo_available = all(n <= versions.snapshot_limit() for n in table_rows.values())
-        if not undo_available:
-            warnings.append(f"Table is larger than {versions.snapshot_limit():,} rows: this change cannot be undone")
-            pol.confirmation = "type_table_name"
+        if c.kind in INVERSE_SQL_KINDS:
+            undo_available = c.kind == "analyze" or _inverse_sql(c, index_def) is not None
+        else:
+            undo_available = all(n <= versions.snapshot_limit() for n in table_rows.values())
+            if not undo_available:
+                warnings.append(f"Table is larger than {versions.snapshot_limit():,} rows: this change cannot be undone")
+                pol.confirmation = "type_table_name"
+        # After the class may have become DANGEROUS above (every row changes).
+        reasons = approval_reasons(c.statement_class.value, user.role, columns, protected)
 
     cr = ChangeRequest(
         id=str(uuid.uuid4()), user_id=user.id, datasource_id=datasource_id, sql=c.sql, sql_hash=sql_hash(c.sql),
@@ -239,7 +247,8 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
         preview={"affected_rows": affected, "table_rows": table_rows, "sample_before": sample,
                  "sample_after": sample_after, "columns": columns,
                  "undo_available": undo_available, "warnings": warnings,
-                 "inverse_sql": _inverse_sql(c, index_def) if c.kind in INVERSE_SQL_KINDS else None},
+                 "inverse_sql": _inverse_sql(c, index_def) if c.kind in INVERSE_SQL_KINDS else None,
+                 **({"work_session_id": ws.session_id} if ws else {})},
         confirm_phrase=targets[0] if pol.confirmation == "type_table_name" and targets else None,
         status="previewed", expires_at=datetime.now(timezone.utc) + PREVIEW_TTL,
         approval_status="required" if reasons else "not_required", approval_reasons=reasons or None,
@@ -254,6 +263,15 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
         await s.commit()
     return PreviewResult(cr.id, c, pol.confirmation, affected, table_rows, sample, undo_available, warnings, cr.expires_at,
                          columns, sample_after, reasons)
+
+
+async def _table_state(s: AsyncSession, schema: str, table: str) -> versions.TableState:
+    """In an edit session, the working copy's state (D40)."""
+    if current_work(schema):
+        st = await versions.table_state(s, work_schema(schema), table)
+        if st.exists:
+            return st
+    return await versions.table_state(s, schema, table)
 
 
 async def protected_columns(s: AsyncSession, owner_id: str, table: str) -> set[str]:
@@ -349,7 +367,53 @@ async def execute(user: User, cr_id: str, confirm: bool, confirm_phrase: str | N
             return cr
         await audit.record(s, **_cr_audit(cr, ctx), action_type="execute", status="confirmed")
         await s.commit()  # release the row lock before the long transaction
+    if (cr.preview or {}).get("work_session_id"):
+        return await _apply_to_copy(user, cr_id, cr.preview["work_session_id"], ctx)
     return await _apply(user, cr_id, ctx)
+
+
+async def _apply_to_copy(user: User, cr_id: str, ws_id: str, ctx: dict | None) -> ChangeRequest:
+    """A statement confirmed in an edit session: run it on the working copies (search_path
+    `<schema>_work, <schema>`) as the user's read-write role. No snapshot or version: the copies
+    are scratch until the session is committed (D40)."""
+    schema = user.schema_name
+    start = time.monotonic()
+    async with AsyncSessionLocal() as s:
+        try:
+            ws = (await s.execute(select(WorkSession).where(WorkSession.id == ws_id, WorkSession.user_id == user.id)
+                                  .with_for_update())).scalars().first()
+            if ws is None or ws.status != "active":
+                raise Conflict("The edit session is no longer open; preview the statement again")
+            cr = await _load_cr(s, user, cr_id)
+            with work_scope(WorkScope(schema, ws_id)):
+                login = (await s.execute(text("SELECT session_user"))).scalar()
+                await set_user_scope(s, schema, "rw", timeout_s=int(cfg("safety", "write_timeout_seconds", default=60)))
+                result = await s.execute(user_sql(cr.sql))
+                rows = max(int(result.rowcount or 0), 0)
+                await _assert_identity(s, user, cr, expected=(rw_role(schema), login))
+                await reset_scope(s)
+            from backend.safety import worksession
+            await worksession.record_statement(s, ws, cr)
+            cr.status, cr.rows_affected, cr.version_ids = "executed", rows, []
+            cr.executed_at = datetime.now(timezone.utc)
+            ms = int((time.monotonic() - start) * 1000)
+            await audit.record(s, **_cr_audit(cr, ctx), action_type="execute", final_sql_executed=cr.sql,
+                               rows_affected=rows, status="executed", duration_ms=ms, plan_json={"work_session": ws_id})
+            await s.commit()
+            return cr
+        except SafetyError:
+            await s.rollback()
+            raise
+        except Exception as e:
+            await s.rollback()
+            msg = _err(e)
+            async with AsyncSessionLocal() as s2:
+                failed = await _load_cr(s2, user, cr_id)
+                failed.status, failed.error = "failed", msg
+                await audit.record(s2, **_cr_audit(failed, ctx), action_type="execute", final_sql_executed=failed.sql,
+                                   status="rolled_back", error=msg, plan_json={"work_session": ws_id})
+                await s2.commit()
+            raise SafetyError(f"Execution failed and was rolled back: {msg}") from e
 
 
 def approval_ttl() -> timedelta:

@@ -16,7 +16,10 @@ The sandbox roles have no privileges of their own, so escaping SET ROLE there ga
 from __future__ import annotations
 
 import re
-from typing import Literal
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Iterator, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +37,52 @@ def check_schema(schema_name: str) -> str:
     if not SCHEMA_RE.match(schema_name or ""):
         raise ValueError(f"Invalid user schema name: {schema_name!r}")
     return schema_name
+
+
+# ----------------------------------------------------------------------------- edit sessions (D40)
+# While a user works on a copy, the copies of a datasource's tables live in `<schema>_work`, and
+# every sandbox transaction that runs in a work scope resolves names there first
+# (search_path = <schema>_work, <schema>). The scope is a context variable, set by the API for
+# requests on a datasource with an active edit session, and by the executor for statements
+# confirmed in one.
+
+def work_schema(schema_name: str) -> str:
+    return f"{check_schema(schema_name)}_work"
+
+
+def check_table_schema(name: str) -> str:
+    """A user schema or its work schema (for quoting relations, never for role names)."""
+    base = name[:-5] if name.endswith("_work") else name
+    check_schema(base)
+    return name
+
+
+@dataclass(frozen=True)
+class WorkScope:
+    schema: str       # the user's schema whose copies are active
+    session_id: str
+
+
+_work_scope: ContextVar[WorkScope | None] = ContextVar("sqlsense_work_scope", default=None)
+
+
+@contextmanager
+def work_scope(scope: WorkScope | None) -> Iterator[None]:
+    token = _work_scope.set(scope)
+    try:
+        yield
+    finally:
+        _work_scope.reset(token)
+
+
+def current_work(schema_name: str | None = None) -> WorkScope | None:
+    """The active work scope (for `schema_name`, if given), or None."""
+    scope = _work_scope.get()
+    return scope if scope and (schema_name is None or scope.schema == schema_name) else None
+
+
+def search_path(schema_name: str) -> str:
+    return f"{work_schema(schema_name)}, {check_schema(schema_name)}" if current_work(schema_name) else check_schema(schema_name)
 
 
 def ro_role(schema_name: str) -> str:
@@ -118,7 +167,7 @@ async def set_user_scope(session: AsyncSession, schema_name: str, mode: Literal[
     timeout_s = timeout_s or int(cfg("agent", "query_timeout_seconds", default=10))
     work_mem = re.sub(r"[^0-9A-Za-z]", "", str(cfg("safety", "work_mem", default="64MB")))
     await session.execute(text(f"SET LOCAL ROLE {role}"))
-    await session.execute(text(f"SET LOCAL search_path = {check_schema(schema_name)}"))
+    await session.execute(text(f"SET LOCAL search_path = {search_path(schema_name)}"))
     await session.execute(text(f"SET LOCAL statement_timeout = '{int(timeout_s)}s'"))
     await session.execute(text(f"SET LOCAL work_mem = '{work_mem}'"))  # per-sort/hash memory cap
 

@@ -13,6 +13,7 @@ from ..agent.graph import graph
 from ..audit import log as audit
 from ..db.database import AsyncSessionLocal, get_db
 from ..db.models import Datasource, QueryRun, User
+from ..safety import worksession
 from ..safety.errors import TooBusy
 from .deps import get_current_user
 from .schemas import QueryRequest, QueryRun as QueryRunSchema
@@ -69,6 +70,14 @@ def _node_payload(node: str, out: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+async def _scoped_events(scope, initial: dict):
+    """The graph's events, run in the edit session's work scope (if any). The scope is set in
+    this generator's context, so the tasks LangGraph starts for the nodes inherit it."""
+    with worksession.scoped(scope):
+        async for ev in graph.astream_events(initial, version="v2"):
+            yield ev
+
+
 @router.post("")
 async def run_query(
     req: QueryRequest,
@@ -79,13 +88,14 @@ async def run_query(
     await _require_datasource(db, req.datasource_id, current_user)
     user_id = current_user.id
     schema_name = current_user.schema_name  # from the DB row, never from the request
+    scope = await worksession.scope_for(current_user, req.datasource_id)  # edit session: ask the copies (D40)
 
     async def events():
         initial = {"question": req.question, "datasource_id": req.datasource_id,
                    "schema_name": schema_name, "trace_id": str(uuid.uuid4())}
         try:
             final: dict | None = None
-            async for ev in graph.astream_events(initial, version="v2"):
+            async for ev in _scoped_events(scope, initial):
                 if ev["event"] == "on_chain_end" and not ev.get("parent_ids"):  # the graph run itself
                     final = ev["data"].get("output")
                     continue

@@ -21,7 +21,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.config import cfg
-from backend.db.isolation import SNAPSHOT_SCHEMA, check_schema, ro_role, rw_role
+from backend.db.isolation import SNAPSHOT_SCHEMA, check_schema, check_table_schema, ro_role, rw_role
 from backend.db.models import TableEmbedding, TableVersion
 from backend.ingest.csv_loader import assert_identifier
 from backend.insights.profile import profile_table
@@ -38,7 +38,7 @@ class TableState:
 
 
 def _q(schema: str, table: str) -> str:
-    schema = schema if schema == SNAPSHOT_SCHEMA else check_schema(schema)
+    schema = schema if schema == SNAPSHOT_SCHEMA else check_table_schema(schema)
     return f'"{schema}"."{assert_identifier(table)}"'
 
 

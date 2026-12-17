@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.config import cfg
 from backend.db.database import SandboxRoSession, SandboxRwSession
-from backend.db.isolation import check_schema, set_user_scope
+from backend.db.isolation import check_schema, current_work, set_user_scope, work_schema
 from backend.safety.classifier import Classification, referenced_tables
 from backend.safety.errors import SafetyError, TooBusy
 
@@ -99,7 +99,9 @@ async def dryrun_session(schema: str, timeout_s: int | None = None) -> AsyncIter
 # ----------------------------------------------------------------------------- table allowlist
 
 async def owned_tables(s: AsyncSession, schema: str) -> set[str]:
-    rows = await s.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = :s"), {"s": schema})
+    """The user's tables; in an edit session also the working copies (same names, D40)."""
+    names = [schema, work_schema(schema)] if current_work(schema) else [schema]
+    rows = await s.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = ANY(:s)"), {"s": names})
     return {r[0] for r in rows}
 
 

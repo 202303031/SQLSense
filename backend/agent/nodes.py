@@ -9,6 +9,7 @@ from backend.agent.state import AgentState
 from backend.core.config import cfg
 from backend.core.llm import acompletion, text_of, tokens_of
 from backend.db.database import AsyncSessionLocal
+from backend.db.isolation import current_work, work_schema
 from backend.db.models import DocumentChunk, TableEmbedding
 from backend.ingest.describe import embed
 from backend.safety import sandbox
@@ -43,7 +44,8 @@ async def get_table_ddl(schema_name: str, table_names: List[str]) -> str:
                 WHERE table_schema = :schema AND table_name = ANY(:tables)
                 ORDER BY table_name, ordinal_position
             """),
-            {"schema": schema_name, "tables": table_names},
+            {"schema": work_schema(schema_name) if current_work(schema_name) else schema_name,  # D40
+             "tables": table_names},
         )
         rows = result.fetchall()
     tables: dict[str, list[str]] = {}
