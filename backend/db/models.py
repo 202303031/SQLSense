@@ -156,6 +156,7 @@ class AuditLog(Base):
     before_snapshot_ref = Column(String, nullable=True)  # table_versions.id whose snapshot holds the before-image
     after_version_ref = Column(String, nullable=True)
     plan_json = Column(JSON, nullable=True)
+    affected_columns = Column(JSON, nullable=True)  # [{name, action, rows_changed?, ...}] (writes)
     duration_ms = Column(Integer, nullable=True)
     model_used = Column(String, nullable=True)
     prompt_version = Column(String, nullable=True)

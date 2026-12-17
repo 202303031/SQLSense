@@ -29,7 +29,7 @@ from backend.core.config import cfg
 from backend.db.database import AsyncSessionLocal
 from backend.db.isolation import reset_scope, rw_role, set_user_scope
 from backend.db.models import ChangeRequest, TableVersion, User
-from backend.safety import replace, sandbox, versions
+from backend.safety import impact, replace, sandbox, versions
 from backend.safety.classifier import Classification, StatementClass, classify, referenced_tables
 from backend.safety.errors import Conflict, Forbidden, Gone, NotFound, SafetyError, TooBusy  # noqa: F401 (re-exported)
 from backend.safety.policy import DML_KINDS, decide
@@ -77,6 +77,8 @@ class PreviewResult:
     undo_available: bool
     warnings: list[str] = field(default_factory=list)
     expires_at: datetime | None = None
+    columns: list[dict[str, Any]] = field(default_factory=list)  # impact.ColumnImpact.to_json()
+    sample_after: dict[str, list[Any]] | None = None             # UPDATE: new value per sampled row, by column
 
 
 # ----------------------------------------------------------------------------- reads
@@ -165,15 +167,20 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
             elif t not in owned:
                 raise NotFound(f"Table {t} not found")
 
-        table_rows = {t: (await versions.table_state(s, schema, t)).row_count for t in targets if t in owned}
+        states = {t: await versions.table_state(s, schema, t) for t in targets if t in owned}
+        table_rows = {t: st.row_count for t, st in states.items()}
         await s.rollback()
+    first = states.get(targets[0]) if targets else None
+    impacts = impact.columns_of(c, [col["name"] for col in (first.columns or [])] if first else [])
 
     # Every other table the statement names must be the user's own too.
     not_tables = set(c.target_tables) if c.kind in CREATE_KINDS | {"drop_index"} else set()
     sandbox.assert_own_tables(set(referenced_tables(sqlglot.parse_one(c.sql, read="postgres"))) - not_tables, owned)
 
     sample = None
-    if c.kind in ("update", "delete") and c.where_sql and targets:
+    if c.kind == "update" and targets and impact.is_plain_update(sqlglot.parse_one(c.sql, read="postgres")):
+        pass  # sampled with the new values after the dry run (impact.measure)
+    elif c.kind in ("update", "delete") and c.where_sql and targets:
         try:
             async with sandbox.ro_session(schema) as ss:
                 r = await ss.execute(user_sql(f'SELECT * FROM "{targets[0]}" WHERE {c.where_sql} LIMIT {SAMPLE_ROWS}'))
@@ -195,6 +202,21 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
 
     if c.kind in ("drop_table", "truncate"):
         affected = sum(table_rows.values())
+
+    # Which columns change and how; for a plain UPDATE also the new value of each sampled row.
+    sample_after = None
+    if impacts and targets:
+        try:
+            async with sandbox.ro_session(schema) as ss:
+                measured = await impact.measure(ss, c, impacts, targets[0], affected, SAMPLE_ROWS)
+            if measured is not None:
+                sample = {"columns": measured["columns"], "rows": measured["rows"]}
+                sample_after = measured["after"]
+        except TooBusy:
+            raise
+        except Exception as e:  # noqa: BLE001 - the column names are still shown without the counts
+            log.info("column impact not measured: %s", _err(e))
+    columns = [i.to_json() for i in impacts]
     if c.kind in ("update", "delete") and targets and affected and affected == table_rows.get(targets[0]):
         warnings.append(f"This changes every row in {targets[0]} ({affected})")
         c.statement_class = StatementClass.DANGEROUS
@@ -212,6 +234,7 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
         id=str(uuid.uuid4()), user_id=user.id, datasource_id=datasource_id, sql=c.sql, sql_hash=sql_hash(c.sql),
         statement_class=c.statement_class.value, kind=c.kind, target_tables=targets,
         preview={"affected_rows": affected, "table_rows": table_rows, "sample_before": sample,
+                 "sample_after": sample_after, "columns": columns,
                  "undo_available": undo_available, "warnings": warnings,
                  "inverse_sql": _inverse_sql(c, index_def) if c.kind in INVERSE_SQL_KINDS else None},
         confirm_phrase=targets[0] if pol.confirmation == "type_table_name" and targets else None,
@@ -223,9 +246,10 @@ async def _preview(user: User, sql: str, datasource_id: str | None, ctx: dict) -
                            datasource_id=datasource_id, change_request_id=cr.id,
                            original_nl_request=ctx.get("nl_request"), generated_sql=ctx.get("generated_sql") or sql,
                            final_sql_executed=None, statement_class=c.statement_class.value, target_table=targets,
-                           rows_affected=affected, status="previewed")
+                           rows_affected=affected, status="previewed", affected_columns=audit_columns(columns))
         await s.commit()
-    return PreviewResult(cr.id, c, pol.confirmation, affected, table_rows, sample, undo_available, warnings, cr.expires_at)
+    return PreviewResult(cr.id, c, pol.confirmation, affected, table_rows, sample, undo_available, warnings, cr.expires_at,
+                         columns, sample_after)
 
 
 async def preview(user: User, sql: str, datasource_id: str | None, ctx: dict | None = None) -> PreviewResult:
@@ -241,12 +265,20 @@ async def preview(user: User, sql: str, datasource_id: str | None, ctx: dict | N
         raise
 
 
+def audit_columns(columns: list[dict] | None) -> list[dict] | None:
+    """The audit log keeps which columns and how ({name, action, rows_changed?}), not the samples."""
+    if not columns:
+        return None
+    keep = ("name", "action", "new_name", "new_type", "rows_changed", "nulls_added")
+    return [{k: c[k] for k in keep if k in c} for c in columns]
+
+
 def _cr_audit(cr: ChangeRequest, ctx: dict | None) -> dict:
     ctx = ctx or {}
     return dict(user_id=cr.user_id, session_id=ctx.get("session_id"), datasource_id=cr.datasource_id,
                 change_request_id=cr.id, original_nl_request=ctx.get("nl_request"),
                 generated_sql=ctx.get("generated_sql") or cr.sql, statement_class=cr.statement_class,
-                target_table=cr.target_tables)
+                target_table=cr.target_tables, affected_columns=audit_columns((cr.preview or {}).get("columns")))
 
 
 # ----------------------------------------------------------------------------- execute

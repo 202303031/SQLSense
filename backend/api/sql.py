@@ -83,7 +83,8 @@ async def preview(req: SqlRequest, user: User = Depends(get_current_user), db: A
         "change_request_id": p.change_request_id, "statement_class": p.classification.statement_class.value,
         "kind": p.classification.kind, "sql": p.classification.sql, "target_tables": p.classification.target_tables,
         "confirmation": p.confirmation, "affected_rows": p.affected_rows, "table_rows": p.table_rows,
-        "sample_before": p.sample_before, "undo_available": p.undo_available, "warnings": p.warnings,
+        "sample_before": p.sample_before, "sample_after": p.sample_after, "columns": p.columns,
+        "undo_available": p.undo_available, "warnings": p.warnings,
         "expires_at": p.expires_at,
     })
 
