@@ -255,3 +255,17 @@ async def test_admin_sessions_commit_without_approval(client):
     await change(client, h, ds, "DELETE FROM employees", "employees")
     out = (await client.post(f"/api/work-sessions/{ws['id']}/commit", headers=h)).json()
     assert out["changes"][0]["change_request"]["approval_status"] == "not_required"
+
+
+async def test_two_commit_calls_stage_once(client):
+    import asyncio
+
+    h = await register(client)
+    ds = await upload_csv(client, h)
+    ws = await start(client, h, ds)
+    await change(client, h, ds, "UPDATE employees SET name = 'x' WHERE id = 1")
+    a, b = await asyncio.gather(client.post(f"/api/work-sessions/{ws['id']}/commit", headers=h),
+                                client.post(f"/api/work-sessions/{ws['id']}/commit", headers=h))
+    ids = {a.json()["changes"][0]["change_request"]["id"], b.json()["changes"][0]["change_request"]["id"]}
+    assert a.status_code == b.status_code == 200 and len(ids) == 1
+    assert (await current(client, h, ds))["commit_change_request_ids"] == list(ids)

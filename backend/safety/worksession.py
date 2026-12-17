@@ -186,44 +186,47 @@ async def record_statement(s: AsyncSession, ws: WorkSession, cr: ChangeRequest) 
 # ----------------------------------------------------------------------------- commit
 
 async def commit(user: User, ws_id: str, ctx: dict | None = None) -> tuple[WorkSession, list[tuple[ChangeRequest, dict]]]:
-    async with AsyncSessionLocal() as s:
-        ws = await _load(s, user, ws_id)
+    """Stage the changed copies as change requests. Holds the session row lock throughout, so two
+    commit calls cannot both stage; a second call returns the first one's change requests."""
+    async with AsyncSessionLocal() as lock:
+        ws = await _load(lock, user, ws_id)  # FOR UPDATE until this transaction ends
+        if ws.status == "committing":
+            crs = list((await lock.execute(select(ChangeRequest).where(
+                ChangeRequest.id.in_(ws.commit_change_request_ids or [])))).scalars())
+            await lock.commit()
+            return ws, [(cr, (cr.preview or {}).get("report") or {}) for cr in crs]
         if ws.status != "active":
             raise Conflict(f"The edit session is {ws.status}")
         changed = [t for t in ws.tables if (ws.columns_touched or {}).get(t)]
         if not changed:
-            await _end(s, user, ws, "committed", ctx)
-            await s.commit()
+            await _end(lock, user, ws, "committed", ctx)
+            await lock.commit()
             return ws, []
         for t in changed:
-            latest = await versions.latest_version(s, user.id, t)
+            latest = await versions.latest_version(lock, user.id, t)
             if latest is None or latest.id != ws.base_versions.get(t):
                 raise Conflict(f"{t} changed outside the session since it started; roll back and start again")
-        datasource_id, risky, touched = ws.datasource_id, ws.risky, dict(ws.columns_touched)
-        await s.rollback()  # (expires `ws`: only the copies above are used below)
 
-    w = work_schema(user.schema_name)
-    made: list[tuple[ChangeRequest, dict]] = []
-    try:
-        for t in changed:
-            cols = [c for c in touched[t] if c != "*"]
-            made.append(await replace.preview_replace(
-                user, datasource_id, t, None, "edit session", ctx, from_relation=f"{w}.{_q(t)}",
-                source={"kind": "edit_session", "session": ws_id},
-                work_session={"id": ws_id, "risky": risky, "columns": cols}))
-    except BaseException:
-        async with AsyncSessionLocal() as s:
-            for cr, _ in made:
-                cr = await s.get(ChangeRequest, cr.id)
-                await replace.discard(s, cr)
-                cr.status = "rejected"
-            await s.commit()
-        raise
-    async with AsyncSessionLocal() as s:
-        ws = await _load(s, user, ws_id)
+        w = work_schema(user.schema_name)
+        made: list[tuple[ChangeRequest, dict]] = []
+        try:
+            for t in changed:
+                cols = [c for c in ws.columns_touched[t] if c != "*"]
+                made.append(await replace.preview_replace(
+                    user, ws.datasource_id, t, None, "edit session", ctx, from_relation=f"{w}.{_q(t)}",
+                    source={"kind": "edit_session", "session": ws.id},
+                    work_session={"id": ws.id, "risky": ws.risky, "columns": cols}))
+        except BaseException:
+            async with AsyncSessionLocal() as s:
+                for cr, _ in made:
+                    cr = await s.get(ChangeRequest, cr.id)
+                    await replace.discard(s, cr)
+                    cr.status = "rejected"
+                await s.commit()
+            raise
         ws.status, ws.commit_change_request_ids = "committing", [cr.id for cr, _ in made]
         ws.last_activity_at = _now()
-        await s.commit()
+        await lock.commit()
         return ws, made
 
 

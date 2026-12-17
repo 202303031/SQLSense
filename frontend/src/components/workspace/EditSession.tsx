@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query';
 import { GitCommitHorizontal, Loader2, PencilLine, Undo2 } from 'lucide-react';
 import { api, errorMessage } from '../../api/client';
 import type { ChangeRequest, Datasource, ReuploadResponse, WorkSession } from '../../api/types';
-import { when } from '../../lib/format';
 import { invalidateAfterChange } from '../../lib/queryClient';
 import { useAuthStore } from '../../store/useAuthStore';
 import { sessionKey } from '../../lib/workSession';
@@ -101,7 +100,8 @@ export default function EditSession({ datasource }: { datasource: Datasource }) 
   const role = useAuthStore((s) => s.user?.role);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [committing, setCommitting] = useState(false);
+  // The session being committed: kept here so the dialog stays open after the session closes.
+  const [committing, setCommitting] = useState<WorkSession | null>(null);
   const [confirmRollback, setConfirmRollback] = useState(false);
   const { data: ws } = useQuery({ queryKey: sessionKey(datasource.id), queryFn: () => api.workSessions.current(datasource.id) });
 
@@ -125,7 +125,15 @@ export default function EditSession({ datasource }: { datasource: Datasource }) 
     }
   };
 
+  const dialog = committing && (
+    <CommitDialog ws={committing} onClose={() => { setCommitting(null); void invalidateAfterChange(); }} />
+  );
   if (role === 'viewer' || datasource.table_count === 0) return null;
+  // The dialog keeps one place in the tree whatever the session's state, so it is not remounted
+  // (and does not commit again) when the commit ends the session.
+  return <>{dialog}{bar()}</>;
+
+  function bar() {
   const btn = 'flex items-center gap-1.5 text-sm font-medium rounded-lg px-3 py-1.5 border transition-colors disabled:opacity-40';
 
   if (!ws) {
@@ -156,11 +164,11 @@ export default function EditSession({ datasource }: { datasource: Datasource }) 
           </div>
           <div className="text-xs text-primary-muted mt-0.5">
             {ws.status === 'committing' ? 'Waiting for confirmation or approval of the commit.'
-              : <>The originals are unchanged until you commit{ws.expires_at && <> · rolls back if idle until {when(ws.expires_at)}</>}.</>}
+              : <>The originals are unchanged until you commit{ws.expires_at && <> · rolls back if unused until {new Date(ws.expires_at).toLocaleString()}</>}.</>}
           </div>
         </div>
         <div className="flex gap-2">
-          <button onClick={() => setCommitting(true)} disabled={busy}
+          <button onClick={() => setCommitting(ws)} disabled={busy}
                   className={`${btn} border-accent-cyan/50 text-accent-cyan hover:text-white`}>
             <GitCommitHorizontal className="w-4 h-4" />{ws.status === 'committing' ? 'Open commit' : 'Commit…'}
           </button>
@@ -179,7 +187,7 @@ export default function EditSession({ datasource }: { datasource: Datasource }) 
         </div>
       )}
       {error && <p role="alert" className="text-sm text-semantic-error">{error}</p>}
-      {committing && <CommitDialog ws={ws} onClose={() => { setCommitting(false); void invalidateAfterChange(); }} />}
     </div>
   );
+  }
 }
