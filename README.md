@@ -1,40 +1,116 @@
 # SQLSense
 
 A multi-user web app where a person asks a question in plain English against their own
-database and an agent writes, validates, runs, and (if needed) repairs the SQL, then
-returns the rows plus the SQL it used.
+data (CSV or PDF uploads) and an agent writes, validates, runs, and (if needed) repairs the
+SQL, then returns the rows plus the SQL it used. Every statement, from the agent or typed by
+hand, runs in a database-enforced sandbox. Every write is previewed, confirmed, undoable and
+recorded in an append-only audit log, and risky changes can require a second person's approval.
+
+## Highlights
+
+Every number below comes from `config.yaml`, the migrations, the test suite or
+`evals/results/`. None is estimated.
+
+- **Agentic NL→SQL pipeline (LangGraph):** understand → generate → validate → execute → answer,
+  with up to **3 self-repair loops** that feed the database error back to the model. Progress
+  streams to the UI over SSE, and each node records its latency (`timings_ms`) and token usage.
+- **Semantic retrieval with local embeddings:** `all-MiniLM-L6-v2` (**384-dim**) vectors in
+  **pgvector**, cosine-distance search over table descriptions and PDF passages (top **5**
+  each). A margin of **0.05** decides whether a question goes to SQL or to the document text. The model
+  (~90 MB) is loaded from disk and needs no API key or runtime download.
+- **LLM fallback chain across 4 providers:** Gemini 3.1 Flash Lite → Groq `gpt-oss-120b` →
+  Claude Haiku 5.5 → local Ollama `qwen2.5-coder:7b`. Models without a key are skipped, and 429s,
+  5xx errors and timeouts move on to the next model, with up to **3** passes and exponential
+  backoff (60 s per call).
+- **Database-enforced sandbox:** user and LLM SQL never runs on the app's connection. **3**
+  least-privilege login roles (the app is not a superuser), a schema plus 2 roles per user,
+  an allowlist of **290** functions, and only the user's own tables may be named. Postgres enforces
+  a **60 s** statement timeout, **1 GB** temp files, a **5 s** lock wait, **20** connections,
+  **64 MB** `work_mem`, results capped at **1,000 rows / 20 MB**, and **2** concurrent queries
+  per user (HTTP 429 beyond that).
+- **Safe writes:** a 5-class SQL classifier (READ / WRITE / DDL / DANGEROUS / REJECTED, built on
+  sqlglot's syntax tree), a dry-run preview showing the affected rows and each changed column's values
+  **before → after**, typed confirmation for destructive statements, a post-write identity
+  check, and **one-click undo** from snapshots (**20** versions, **30** days, tables up to **2M** rows).
+- **Append-only audit log:** Postgres triggers block UPDATE, DELETE and TRUNCATE on the log, and
+  row-level security shows each user only their own history. It records every read, NL query,
+  upload, preview, confirmation, execution, rejection, undo and approval decision, including
+  failures, with the affected columns, duration and model. Admins can filter it and export CSV.
+- **Approval workflow (in progress):** **4** access levels (viewer < editor < approver < admin),
+  protected columns, approval required for DANGEROUS and DDL changes, a **24 h** expiry, no
+  self-approval, and a staleness check that refuses to run a change if the data moved after the preview.
+- **Sandboxed PDF ingestion:** parsing runs in an isolated `python -I` child process with
+  **120 s** CPU and **2 GB** memory limits and caps of **20 MB / 100 pages / 50 tables / 1M cells**.
+  Ruled tables become SQL tables, the text becomes ~**1,000-char** passages with page citations,
+  and scanned pages go through Tesseract OCR.
+- **Change intelligence:** re-uploads produce a "what changed" report (schema diff, probable
+  renames, null-rate jumps > **5 pp**, lost uniqueness, out-of-range values, a 0–100 data-quality
+  score) and re-check up to **20** recent and saved queries against the new data.
+- **Execution-based evaluation:** `make eval` scores a model by whether its SQL returns the same
+  rows as hand-written gold SQL, and reports accuracy, first-try vs repaired, p50/p95 latency
+  and tokens. See [Eval results](#eval-results).
+- **Tested:** **145** backend test functions (pytest, 19 files, against real Postgres with a fake
+  LLM) and **56** frontend tests (Vitest + Testing Library), plus **9** Alembic migrations.
 
 ## Architecture overview
 
 SQLSense has three layers: a React frontend, a FastAPI backend, and a LangGraph agent
-that orchestrates the natural-language-to-SQL pipeline. Each user's data lives in an
+that runs the natural-language-to-SQL pipeline. Each user's data lives in an
 isolated Postgres schema enforced at the database level.
+
+```mermaid
+graph LR
+    UI[React + Vite] -->|REST / SSE| API[FastAPI]
+    API --> AG[LangGraph agent]
+    AG -->|litellm fallback chain| LLM[(Gemini / Groq / Claude / Ollama)]
+    AG -->|pgvector search| PG[(Postgres 16)]
+    API -->|classify, preview, confirm| SAFE[safety layer]
+    SAFE -->|SET ROLE u_id_ro / _rw| SB[(sandbox roles)]
+    SB --> PG
+    API -->|append-only| AUD[(audit_log)]
+    API -->|python -I child process| PDF[PDF parser + OCR]
+```
 
 ### Data entry
 
-1. **Upload CSVs** — each upload becomes a table in the user's private Postgres schema.
-2. **Upload PDFs** — one datasource per PDF: each table in it becomes a table
+1. **Upload CSVs:** each upload becomes a table in the user's private Postgres schema.
+2. **Upload PDFs:** one datasource per PDF. Each table in it becomes a table
    (`<name>_p<page>_<n>`), and the text outside the tables is stored in passages that
    questions can be answered from, with page citations. Scanned pages are read with OCR
    (Tesseract) when it is installed, as text only. Parsing runs in a separate process with a
    timeout and resource limits (`backend/ingest/pdf_extract.py`).
-3. **Practice mode** — pre-seeded schemas (employees/departments, orders/customers, logs,
+3. **Practice mode:** pre-seeded schemas (employees/departments, orders/customers, logs,
    scores) with curated questions in `backend/practice/problems.json`, plus a "paste your
    own question" box for external practice sheets.
 
-### Data isolation model
+## Sandboxing & isolation
+
+Isolation is enforced by Postgres itself, so it holds even if the application code has a bug.
+A statement passes these layers in order:
+
+| # | Layer | Where | What it stops |
+|---|---|---|---|
+| 1 | **Classifier** | `backend/safety/classifier.py` | Parses the full sqlglot tree into READ / WRITE / DDL / DANGEROUS / REJECTED; multi-statement and unparseable SQL is rejected |
+| 2 | **Function allowlist** | same | Only 290 known-safe functions (+ `safety.extra_allowed_functions`); `reg*` casts and schema-qualified calls outside `pg_catalog` are rejected |
+| 3 | **Own tables only** | same | Catalog views (`pg_tables`, `pg_user`, `pg_stat_activity`, …) and other schemas cannot be named |
+| 4 | **Policy** | `backend/safety/policy.py` | Decides by statement class and access level: run, preview + confirm, typed confirm, admin-only, or approval |
+| 5 | **Sandbox role** | `backend/safety/sandbox.py` | Reads connect as `sqlsense_sandbox_ro`, dry runs as `sqlsense_sandbox_rw`; inside the transaction they `SET ROLE` to the user's `_ro` / `_rw` role. Leaving that role lands in one that can read nothing |
+| 6 | **Database limits** | migration `d1e2f3a4b5c6` | 60 s statement timeout, 5 s lock wait, 60 s idle-in-transaction, 1 GB temp files, 20 connections, read-only default for `_ro` |
+| 7 | **Streaming caps** | `backend/safety/sandbox.py` | Server-side cursor; stops at the row limit, 20 MB, or 10,000 chars per cell (`truncated_reason` says which) |
+| 8 | **Post-write identity check** | `backend/safety/executor.py` | After a confirmed write, verifies the session's role didn't change; otherwise the write is rolled back and a `sqlsense.security` event is logged |
+
+Other guarantees:
 
 - On registration, Postgres schema `u_{user_id}` is created with two NOLOGIN roles:
   `u_{user_id}_ro` (SELECT) and `u_{user_id}_rw` (owns the tables). No role has any privilege
-  on another user's schema, so isolation holds even if application code has a bug.
+  on another user's schema.
 - All CSV and PDF uploads create tables inside that schema only. PDF text passages live in the
   app table `document_chunks`, which only the API runtime can read (user SQL cannot name it).
-- User and LLM SQL never runs on the app's own connection. Reads run on the
-  `sqlsense_sandbox_ro` login role and preview dry runs on `sqlsense_sandbox_rw`; inside the
-  transaction they switch to the user's role (`backend/safety/sandbox.py`). Leaving that role
-  lands in a role that can read nothing. The database caps timeouts, temp files and memory for
-  those roles; results are streamed with row and byte caps.
-- Only allowlisted functions may be called, and only the user's own tables may be named.
+- `set_config()` and temporary tables are revoked from PUBLIC.
+- **PDF parsing sandbox (D35):** a `python -I` child process that imports nothing from the app,
+  is killed after `ingest.pdf.timeout_seconds` (also its CPU limit), and gets an address-space
+  limit (Linux). Encrypted, damaged and non-PDF files are rejected with their own message. PDF
+  text reaches the LLM as untrusted data.
 
 ### Database roles
 
@@ -58,6 +134,90 @@ An existing `.env` whose `DATABASE_URL` is still the owner keeps working after `
 but the API logs a warning and `/health` shows `runtime_superuser: true` until you switch it.
 See `docs/DECISIONS.md` D23–D27.
 
+## Safe execution
+
+| Class | Examples | What happens |
+|---|---|---|
+| READ | `SELECT`, `WITH … SELECT` | Runs directly on the read-only sandbox |
+| WRITE | `INSERT`, `UPDATE`/`DELETE` with `WHERE`, `MERGE` | Dry-run preview → explicit confirmation |
+| DDL | `CREATE TABLE`, `CREATE INDEX`, `DROP INDEX`, `ANALYZE`, `SELECT INTO` | Admin-only by default → preview → confirmation |
+| DANGEROUS | `DROP TABLE`, `TRUNCATE`, `ALTER TABLE`, `UPDATE`/`DELETE` without `WHERE` | Preview → type the table name; `DROP`/`TRUNCATE`/`ALTER` are admin-only |
+| REJECTED | multiple statements, unparseable SQL, `GRANT`, `COPY`, `SET`, disallowed functions | Never runs |
+
+The preview is a real dry run on the read-write sandbox that is always rolled back. It reports
+rows affected out of the total, the **affected columns** (with an UPDATE's expression, how many
+rows really change and how many values would become NULL), sample rows with each value
+**before → after**, warnings, and whether undo is possible. The confirmed write runs in one
+transaction as the user's `_rw` role. Any error rolls back both the change and its snapshot, and
+every executed change can be undone from its snapshot (`backend/safety/versions.py`).
+
+## Audit log
+
+`audit_log` (migration `b7d2a9c4e611`) is the system's record of everything that happened:
+
+- **What is logged:** every read, NL query, upload, re-upload, preview, confirmation, execution,
+  rejection, undo, approval request and approval decision, **including failures**. Each entry has
+  the user, session, datasource, statement class, SQL, status, error, affected columns
+  (`affected_columns`, migration `f1a2b3c4d5e6`), duration in ms, model used, prompt version,
+  snapshot / version references and a JSON plan.
+- **Append-only:** `BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE` triggers raise
+  `audit_log is append-only`, whoever asks. Only a superuser disabling the trigger by hand can
+  bypass it.
+- **Per-user isolation in the database:** history queries run as `sqlsense_history_reader` with
+  row-level security on `audit_log`, `change_requests` and `table_versions`, so a user sees only
+  their own rows.
+- **API:** `GET /api/history` (filter by table, action, class, status, date, datasource),
+  `GET /api/history/{id}/diff` (before/after rows), and for admins `GET /api/admin/history` plus
+  `/export.csv`. Cells that start with `=`, `+`, `-` or `@` are escaped against CSV formula
+  injection.
+- **UI:** the History panel (own entries, before/after diffs, undo) and the admin history page
+  (all users, filters, paging, CSV export).
+- **Application logs:** a security event such as a role change during a write is logged on
+  `sqlsense.security`. LLM fallbacks, embedding and ingest problems are logged on their module loggers.
+
+## Approval workflow (in progress, D38)
+
+> Status: the policy, data model, migration (`a2b3c4d5e6f7`) and executor logic are written.
+> The HTTP endpoints and the UI for approvers are not built yet.
+
+**Access levels:** `viewer` < `editor` < `approver` < `admin`. New accounts are editors
+(existing `user` rows become `editor`), and emails in `ADMIN_EMAILS` become admins.
+
+| Level | Can |
+|---|---|
+| viewer | Read only; every write is refused |
+| editor | Preview and confirm writes; changes that need approval wait for an approver |
+| approver | Everything an editor can, plus approve or reject other people's pending changes |
+| admin | Everything, including DDL, `DROP`, `TRUNCATE` and `ALTER`; their own changes never wait |
+
+**When a change waits for approval** (`backend/safety/policy.py::approval_reasons`):
+
+- its class is in `approval.required_for` (`DANGEROUS` and `DDL` by default), or
+- it touches a **protected column** (`protected_columns`, set by an admin per table/column).
+
+```mermaid
+stateDiagram-v2
+    [*] --> previewed: preview (dry run)
+    previewed --> executed: confirm (no approval needed)
+    previewed --> pending_approval: confirm (approval required)
+    pending_approval --> executed: approver approves, data unchanged
+    pending_approval --> stale: approver approves, data changed since preview
+    pending_approval --> rejected: approver rejects (note required)
+    pending_approval --> expired: not decided within approval.ttl_hours (24 h)
+    pending_approval --> withdrawn: requester withdraws
+```
+
+Rules:
+
+- **No self-approval:** an approver cannot decide on their own request.
+- **Runs as the requester:** an approved change is re-classified and re-checked against the
+  requester's current access level, then runs with the requester's role, not the approver's.
+- **Staleness check:** before running, the change is dry-run again. If the affected row count or
+  the target tables' row counts differ from the preview, it is not run. It becomes `stale`, and
+  the requester must preview it again.
+- **Both sides are audited:** the decision is written to the approver's and the requester's
+  history, with reasons and note.
+
 ## Agent graph
 
 ```mermaid
@@ -77,8 +237,11 @@ graph TD
     F --> END2([SSE: error])
 ```
 
-- Agent nodes delegate LLM calls to a custom Litellm wrapper that implements a prioritized `model_chain`.
-- If the primary provider (e.g., Gemini) returns a 503 Service Unavailable, the wrapper automatically falls back to secondary providers (e.g., Groq, Ollama) ensuring high availability and resilience.
+- Agent nodes delegate LLM calls to a litellm wrapper (`backend/core/llm.py`) that walks the
+  prioritized `model_chain`.
+- If the primary provider (e.g. Gemini) returns a 429, a 5xx or a timeout, the wrapper falls
+  back to the next provider (Groq, Anthropic, Ollama). Retired models are skipped instead of
+  retried.
 
 ### Agent nodes
 
@@ -86,8 +249,8 @@ graph TD
 |------|---------|-----------|-----------|
 | understand | Embed question, similarity-search tables and PDF passages in pgvector, return top-k and the route (SQL or document) | No | No |
 | generate | Prompt with retrieved DDL + few-shot examples, return SQL | Yes | No |
-| validate | Parse with sqlglot, reject DDL/DML, check table refs, inject LIMIT, EXPLAIN dry run | No | No |
-| execute | Run SQL under read-only session | No | Read only |
+| validate | Classify with the safety classifier (reject DDL/DML), check table refs, inject LIMIT, EXPLAIN dry run on the sandbox | No | No |
+| execute | Run SQL on the read-only sandbox role | No | Read only |
 | repair | Feed error + failed SQL back to model, increment attempts | Yes | No |
 | answer | Package rows + SQL + explanation + telemetry | Yes (explanation) | No |
 | answer_document | Answer from the PDF passages with page citations; without an LLM the passages are the answer | Yes | No |
@@ -126,6 +289,18 @@ Defined in `backend/agent/state.py`:
 | `tokens` | `dict[str, int]` | generate, repair, answer |
 | `trace_id` | `str` | caller |
 
+## Embeddings & retrieval
+
+| | |
+|---|---|
+| Model | `sentence-transformers/all-MiniLM-L6-v2` (~90 MB, saved to `models/` by `make models`) |
+| Dimensions | **384** (`Vector(384)` columns in `table_embeddings` and `document_chunks`) |
+| Store / search | pgvector, cosine distance |
+| What is embedded | A generated description of each table (columns, types, sample values) and each PDF text passage (~1,000 chars, 150 overlap, up to 1,000 per PDF) |
+| Retrieval | Top **5** tables (`agent.top_k_tables`) and top **5** passages (`agent.top_k_passages`) |
+| Routing | Answer from the document when its nearest passage is closer than the nearest table by > **0.05** |
+| Fallback | Without the model: non-vector table matching, and full-text search for text-only PDFs; `/health` reports `embedding.ok: false` |
+
 ## Stack
 
 | Layer | Technology |
@@ -133,14 +308,14 @@ Defined in `backend/agent/state.py`:
 | Frontend | React 19 + TypeScript + Vite, TanStack Query, React Router, Zustand, Tailwind, Vitest |
 | Backend | Python 3.12, FastAPI, SQLAlchemy 2 + psycopg3, Alembic, Pydantic v2 |
 | Agent | LangGraph, litellm (model wrapper), sqlglot (SQL parsing) |
-| Storage | Postgres 16 (Docker), pgvector for schema embeddings |
+| Storage | Postgres 16 (Docker), pgvector for schema and passage embeddings |
 | PDFs | pdfplumber (tables, text), pytesseract + Tesseract for scanned pages (optional) |
-| Embeddings | sentence-transformers `all-MiniLM-L6-v2`, saved once to `models/` by `make models` (local, no API key, no download at runtime) |
-| Observability | Audit log in Postgres (`/api/history`), `/health`, LLM fallback logs |
+| Embeddings | sentence-transformers `all-MiniLM-L6-v2` (384-dim), saved once to `models/` by `make models` (local, no API key, no download at runtime) |
+| Observability | Append-only audit log (`/api/history`), per-node `timings_ms` and `tokens`, `/health` (DB + migration revision, LLM keys, runtime role / superuser, sandbox connectivity, embedding, OCR; `?deep=true` makes live calls), LLM fallback and `sqlsense.security` logs |
 
 ## Models
 
-`llm.model_chain` in `config.yaml` is tried in order; a model whose provider key is not set is
+`llm.model_chain` in `config.yaml` is tried in order. A model whose provider key is not set is
 skipped, and transient errors (429, 5xx, timeouts) move on to the next one. Check the names
 against the live providers with `make check-models`.
 
@@ -150,6 +325,41 @@ against the live providers with `make check-models`.
 | `groq/openai/gpt-oss-120b` | Groq | `GROQ_API_KEY` |
 | `anthropic/claude-haiku-5-5` | Anthropic | `ANTHROPIC_API_KEY` |
 | `ollama/qwen2.5-coder:7b` | Local Ollama | `OLLAMA_API_BASE` |
+
+## Eval results
+
+`make eval` (`evals/run_eval.py`) runs the agent on `backend/practice/problems.json` with each
+configured model alone (no fallback), on deterministic seed data in a scratch database
+(`sqlsense_eval` on the Docker Postgres, dropped and re-created each run).
+
+**Accuracy is execution accuracy:** a problem counts as correct only when the agent's final
+SQL returns the same rows as the problem's hand-written `gold_sql`. A query that merely runs does
+not count. Each run writes `evals/results/<model>-<time>.json` (with every problem's SQL) and
+prints this table. It calls the real providers, which are paid or rate-limited.
+
+| Model | Correct | First try | After repair | Ran | p50 (ms) | p95 (ms) | Avg tokens | Date |
+|---|---|---|---|---|---|---|---|---|
+| `gemini/gemini-3.1-flash-lite` | 2/2 (100%) | 2/2 | 0/2 | 2/2 | 5514 | 11082 | 256 | 2026-12-13 |
+| `groq/openai/gpt-oss-120b` | 1/2 (50%) | 1/2 | 0/2 | 2/2 | 1315 | 17091 | 644 | 2026-12-13 |
+
+Two problems are too few to compare models; treat this as a smoke test. To get meaningful
+numbers, add problems (with `gold_sql` and a schema) to `backend/practice/problems.json` and
+re-run `make eval`. The `gpt-oss-120b` miss is `practice_2` ("total amount spent by each customer"):
+it used a LEFT JOIN, listing customers with no orders at 0, and grouped by name only. That is a
+defensible reading, but not the gold result.
+
+## Tests
+
+| Suite | Count | Command |
+|---|---|---|
+| Backend (pytest, real Postgres, fake LLM) | 145 test functions in 19 files | `make test` |
+| Backend, live providers | marked `live` | `make test-live` |
+| Frontend (Vitest + Testing Library) | 56 tests | `cd frontend && npm test` |
+
+Backend suites cover the classifier, the sandbox (role escapes, catalog access, limits), safe
+execution and undo, column impact, the audit log (append-only, RLS), isolation between users,
+migrations, CSV/PDF ingestion and re-upload, the agent routes, the eval harness, and an
+end-to-end smoke test (upload → ask → correct answer).
 
 ## Directory structure
 
@@ -161,18 +371,19 @@ sqlsense/
     api/                  routes, deps, schemas
     db/                   models, migrations, isolation.py
     ingest/               csv_loader.py, pdf_extract.py, pdf_loader.py, describe.py, embedding.py
-    safety/               classifier, sandbox, executor, versions, replace
+    safety/               classifier, policy, sandbox, executor, impact, versions, replace
     insights/             profiles and change reports
-    audit/                audit log
+    audit/                audit log (log.py), before/after diffs (diff.py)
     core/                 config, LLM fallback chain
     practice/             problems.json
   evals/                  run_eval.py, results/
-  tools/                  check_models.py, fetch_model.py, graphify.py
+  tests/                  pytest suites (safety, audit, db, insights, agent, smoke, ingest)
+  tools/                  check_models.py, fetch_model.py, graphify.py, llm_resilience_check.py
   models/                 embedding model (`make models`, not in git)
   docs/                   api-contract.md, DECISIONS.md, architecture.md, graph.json, graph.mmd
   .antigravity/workflows/ edit-file.md, new-feature.md
   docker-compose.yml      Postgres (pgvector)
-  config.yaml             Runtime config (LLM chain, agent, embedding, ingest, safety, sandbox, insights)
+  config.yaml             Runtime config (LLM chain, agent, embedding, ingest, approval, safety, sandbox, insights)
   .env.example            Required/optional env vars
 ```
 
@@ -185,9 +396,11 @@ sqlsense/
 | `llm.base_backoff_s` | `1.0` | Backoff between passes (doubles each pass) |
 | `llm.request_timeout_s` | `60` | Per-call timeout |
 | `agent.top_k_tables` | `5` | Tables returned by understand node |
+| `agent.top_k_passages` | `5` | Passages given to a document answer |
+| `agent.document_route_margin` | `0.05` | How much nearer (cosine distance) text must be than the nearest table to answer from the document |
 | `agent.max_repair_attempts` | `3` | Max repair loops |
 | `agent.row_limit` | `1000` | LIMIT injected by validate |
-| `agent.query_timeout_seconds` | `10` | Postgres statement_timeout |
+| `agent.query_timeout_seconds` | `10` | Postgres statement_timeout for agent queries |
 | `embedding.model` | `sentence-transformers/all-MiniLM-L6-v2` | Model `make models` fetches |
 | `embedding.path` | `models/all-MiniLM-L6-v2` | Where the API loads it from (never downloads it) |
 | `embedding.warm_on_start` | `true` | Load the model in the background at startup |
@@ -205,12 +418,23 @@ sqlsense/
 | `ingest.pdf.ocr_dpi` / `ocr_lang` / `ocr_page_timeout_seconds` | `200` / `eng` / `30` | OCR rendering, language, per-page timeout |
 | `ingest.pdf.chunk_chars` / `chunk_overlap` | `1000` / `150` | Size of the text passages |
 | `ingest.pdf.max_chunks` | `1000` | Passages kept per PDF |
-| `agent.top_k_passages` | `5` | Passages given to a document answer |
-| `agent.document_route_margin` | `0.05` | How much nearer (cosine distance) text must be than the nearest table to answer from the document |
+| `approval.enabled` | `true` | Turn the approval workflow on or off (D38) |
+| `approval.required_for` | `[DANGEROUS, DDL]` | Statement classes that wait for an approver (admins never wait) |
+| `approval.ttl_hours` | `24` | A pending request not decided by then expires |
+| `safety.users_can_run_ddl` | `false` | Let non-admins run DDL |
+| `safety.write_timeout_seconds` | `60` | Timeout for confirmed writes |
+| `safety.work_mem` | `64MB` | Per-operation memory cap for user queries |
+| `safety.snapshot_max_rows` | `2000000` | Larger tables can be changed, but without undo |
+| `safety.snapshot_keep_versions` | `20` | Undo snapshots kept per table |
+| `safety.snapshot_max_age_days` | `30` | Older snapshots are dropped |
 | `safety.extra_allowed_functions` | `[]` | Functions user SQL may call beyond the built-in allowlist |
 | `sandbox.max_result_bytes` | `20971520` | Stop reading a result after ~20 MB |
 | `sandbox.max_cell_chars` | `10000` | Longer text values are cut in responses |
 | `sandbox.max_concurrent_per_user` | `2` | More concurrent queries per user get HTTP 429 |
+| `sandbox.pool_size` / `max_overflow` | `5` / `5` | Connection pool per sandbox role, per API process |
+| `insights.null_rate_jump` | `0.05` | Flag a column whose share of missing values rises by more than this |
+| `insights.recent_queries` | `20` | Recent reads re-checked after a change |
+| `insights.compare_timeout_seconds` | `5` | Per query, when comparing results before vs after |
 
 ## Environment variables (`.env`)
 
@@ -257,24 +481,6 @@ Full contract defined in `docs/api-contract.md`.
 | GET/POST/PATCH/DELETE | `/api/saved-queries` | Saved read queries |
 | GET | `/api/admin/history` | Everyone's history (admins; CSV at `/export.csv`) |
 
-## Eval results
-
-`make eval` (`evals/run_eval.py`) runs the agent on `backend/practice/problems.json` with each
-configured model alone (no fallback), on deterministic seed data in a scratch database
-(`sqlsense_eval` on the Docker Postgres, dropped and re-created each run). A problem is
-correct when the agent's final SQL returns the same rows as the problem's `gold_sql`. Each
-run writes `evals/results/<model>-<time>.json` (with every problem's SQL) and prints this table.
-It calls the real providers (paid or rate-limited).
-
-| Model | Correct | First try | After repair | Ran | p50 (ms) | p95 (ms) | Avg tokens | Date |
-|---|---|---|---|---|---|---|---|---|
-| `gemini/gemini-3.1-flash-lite` | 2/2 | 2/2 | 0/2 | 2/2 | 5514 | 11082 | 256 | 2026-12-13 |
-| `groq/openai/gpt-oss-120b` | 1/2 | 1/2 | 0/2 | 2/2 | 1315 | 17091 | 644 | 2026-12-13 |
-
-Two problems are too few to compare models; treat this as a smoke test. The `gpt-oss-120b` miss
-is `practice_2` ("total amount spent by each customer"): it used a LEFT JOIN, listing customers
-with no orders at 0, and grouped by name only. That is a defensible reading, but not the gold result.
-
 ## Setup
 
 ```bash
@@ -287,8 +493,8 @@ Requires Python 3.12 (via `uv`), Node 20+, and Docker.
 
 `make models` saves the embedding model to `models/` (about 90 MB, once; `make setup` runs it).
 The API only loads it from there. Without it, table lookup falls back to non-vector matching,
-the API logs a warning, and `/health` shows `embedding.ok: false` (an optional check: it does not
-make the status `degraded`; `?deep=true` also embeds a test sentence).
+the API logs a warning, and `/health` shows `embedding.ok: false`. This is an optional check and
+does not make the status `degraded`; `?deep=true` also embeds a test sentence.
 
 PDF tables need nothing extra. OCR for scanned pages needs the Tesseract binary
 (`brew install tesseract`, `apt install tesseract-ocr`); without it, scanned pages are listed
@@ -299,18 +505,19 @@ To run the web app against an API on another port: `API_URL=http://localhost:801
 
 ### Using the app
 
-- **Ask / SQL**: ask a question in plain English, or switch the composer to SQL. Reads run
+- **Ask / SQL:** ask a question in plain English, or switch the composer to SQL. Reads run
   directly. Writes show a dry-run preview first (rows affected, the affected columns with how
   many rows each changes and the values before → after, a sample of those rows,
-  warnings, whether undo is possible) and only run after Confirm; dangerous changes need the
+  warnings, whether undo is possible) and only run after Confirm. Dangerous changes need the
   table name typed. Executed changes can be undone from the cell or from History.
-- **Side panel**: Schema, History (your own actions, with before/after diffs), Versions
+- **Side panel:** Schema, History (your own actions, with before/after diffs), Versions
   (every version of every table; each opens a change report), Saved (saved queries and
   whether they still work).
-- **Re-upload**: the refresh icon next to a datasource uploads new data for a table and shows
+- **Re-upload:** the refresh icon next to a datasource uploads new data for a table and shows
   what would change (columns, probable renames, data findings, which of your queries break
   and how to fix them) before anything is replaced. For a table from a PDF, upload the new
   PDF: the table at the same position is used, or name another (`p3_1`).
-- **PDFs**: ask about the tables as usual, or about the text ("what is the refund policy?");
-  text answers cite pages and show the passages they used. Only tables with ruling lines are
+- **PDFs:** ask about the tables as usual, or about the text ("what is the refund policy?").
+  Text answers cite pages and show the passages they used. Only tables with ruling lines are
   detected; tables laid out with spaces alone are read as text.
+- **Admin history:** admins get a page with every user's audit entries, filters and CSV export.
