@@ -9,11 +9,10 @@ import ChangePreviewCard from '../components/changes/ChangePreviewCard';
 import { SqlBlock } from '../components/notebook/QueryCell';
 import { when } from '../lib/format';
 
-function Request({ cr }: { cr: ApprovalItem }) {
+function Request({ cr, onDecided }: { cr: ApprovalItem; onDecided: (outcome: string) => void }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
   const qc = useQueryClient();
 
   const decide = async (action: 'approve' | 'reject') => {
@@ -21,7 +20,8 @@ function Request({ cr }: { cr: ApprovalItem }) {
     setError(null);
     try {
       const out = action === 'approve' ? await api.approvals.approve(cr.id, note) : await api.approvals.reject(cr.id, note);
-      setDone(out.status === 'executed' ? `Approved: ${out.rows_affected ?? 0} rows affected.` : 'Rejected.');
+      onDecided(out.status === 'executed' ? `Approved ${cr.requester_email}'s change: ${out.rows_affected ?? 0} rows affected.`
+        : `Rejected ${cr.requester_email}'s change.`);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -49,7 +49,7 @@ function Request({ cr }: { cr: ApprovalItem }) {
       </header>
       <SqlBlock sql={cr.sql} />
       <ChangePreviewCard preview={previewOf(cr)} />
-      {done ? <p role="status" className="text-sm text-white">{done}</p> : (
+      {(
         <div className="space-y-2">
           <label className="block text-sm text-primary-muted">
             Note to the requester (required to reject)
@@ -75,6 +75,7 @@ function Request({ cr }: { cr: ApprovalItem }) {
 
 /** Other users' changes that wait for an approver (approvers and admins). */
 export default function Approvals() {
+  const [decided, setDecided] = useState<string[]>([]);
   const { data, isLoading, error } = useQuery({
     queryKey: ['approvals', 'pending'], queryFn: () => api.approvals.list('pending'), refetchInterval: 15_000,
   });
@@ -92,8 +93,13 @@ export default function Approvals() {
         </p>
         {isLoading && <p className="text-sm text-primary-muted">Loading…</p>}
         {error && <p role="alert" className="text-sm text-semantic-error">{errorMessage(error)}</p>}
+        {decided.length > 0 && (
+          <section aria-label="Decided just now" className="space-y-1">
+            {decided.map((d, i) => <p key={i} role="status" className="text-sm text-white">{d}</p>)}
+          </section>
+        )}
         {data && data.length === 0 && <p className="text-sm text-primary-muted">Nothing is waiting for approval.</p>}
-        {data?.map((cr) => <Request key={cr.id} cr={cr} />)}
+        {data?.map((cr) => <Request key={cr.id} cr={cr} onDecided={(d) => setDecided((x) => [d, ...x])} />)}
       </div>
     </div>
   );

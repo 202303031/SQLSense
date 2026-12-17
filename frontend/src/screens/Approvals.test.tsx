@@ -36,7 +36,7 @@ describe('Approvals', () => {
     fireEvent.change(within(card).getByLabelText(/Note to the requester/), { target: { value: 'ok' } });
     fireEvent.click(within(card).getByRole('button', { name: 'Approve and run' }));
     await waitFor(() => expect(approve).toHaveBeenCalledWith('cr1', 'ok'));
-    expect((await within(card).findByRole('status')).textContent).toBe('Approved: 3 rows affected.');
+    expect((await screen.findByRole('status')).textContent).toBe("Approved ann@example.com's change: 3 rows affected.");
   });
 
   it('shows why an approval failed', async () => {
